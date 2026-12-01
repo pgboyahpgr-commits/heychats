@@ -83,6 +83,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.heychats.chat.ChatAgent
 import com.heychats.data.ChatMessage
 import com.heychats.data.ChatSource
 import com.heychats.data.ChatStep
@@ -329,7 +330,12 @@ fun ChatScreen(
                     if (streamingHere) {
                         item(key = "streaming") {
                             StreamingBubble(
-                                text = vm.streamingText,
+                                // Raw model output can carry tool syntax while it streams; never
+                                // show that mid-answer.
+                                text = if (vm.streamingText.contains("<observation") ||
+                                    vm.streamingText.contains("SEARCH:") ||
+                                    vm.streamingText.contains("OPEN:")
+                                ) ChatAgent.cleanAnswer(vm.streamingText) else vm.streamingText,
                                 thinking = vm.streamingThinking,
                                 steps = vm.streamingSteps,
                                 sources = vm.streamingSources,

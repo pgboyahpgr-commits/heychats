@@ -165,8 +165,9 @@ class ChatAgent(
                 if (queryKey in searched) {
                     // Already looked this up; another round would loop. Answer with what we have.
                     listener.onResetAnswer()
-                    val (clean, thinking) = splitThinking(cleanAnswer(raw))
-                    finalText = clean.ifBlank { raw }
+                    val cleaned = cleanAnswer(raw)
+                    val (clean, thinking) = splitThinking(cleaned)
+                    finalText = visible(clean, cleaned)
                     finalThinking = thinking
                     tps = generation.tps
                     break
@@ -186,8 +187,9 @@ class ChatAgent(
                 continue
             }
 
-            val (clean, thinking) = splitThinking(cleanAnswer(raw))
-            finalText = clean.ifBlank { raw }
+            val cleaned = cleanAnswer(raw)
+            val (clean, thinking) = splitThinking(cleaned)
+            finalText = visible(clean, cleaned)
             finalThinking = thinking
             tps = generation.tps
             break
@@ -330,6 +332,23 @@ class ChatAgent(
 
         private fun fakedResults(raw: String): Boolean =
             !raw.contains("<tool>") && (raw.contains("<search_results>", true) || raw.contains("</search_results>", true))
+
+        /**
+         * What the user actually sees. A small model sometimes replies with nothing but tool syntax;
+         * showing that raw string (as this used to) leaked `<observation>` blocks and made-up URLs
+         * into the chat.
+         */
+        fun visible(clean: String, cleanedRaw: String): String {
+            if (clean.isNotBlank()) return clean
+            val stripped = cleanedRaw
+                .replace(Regex("<[^>]{1,80}>"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return stripped.ifBlank { EMPTY_ANSWER }
+        }
+
+        const val EMPTY_ANSWER =
+            "I couldn't get a usable answer from this model. Try sending the message again, or pick a larger model in Models."
 
         /** Removes tool syntax and invented result blocks that leaked into the visible answer. */
         fun cleanAnswer(raw: String): String {

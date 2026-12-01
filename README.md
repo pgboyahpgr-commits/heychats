@@ -27,9 +27,9 @@ Outputs one APK per ABI in `app/build/outputs/apk/release/`:
 
 | APK | Size |
 | --- | --- |
-| `app-arm64-v8a-release.apk` | ~80 MB (use this on any modern phone) |
-| `app-armeabi-v7a-release.apk` | ~42 MB (older 32-bit phones) |
-| `app-x86_64-release.apk` | ~93 MB (emulators) |
+| `app-arm64-v8a-release.apk` | ~94 MB (use this on any modern phone) |
+| `app-armeabi-v7a-release.apk` | ~53 MB (older 32-bit phones) |
+| `app-x86_64-release.apk` | ~112 MB (emulators) |
 
 The release build is R8-minified and resource-shrunk, signed with the debug key so it can be
 side-loaded directly. The previous universal debug APK was 284 MB because it carried native

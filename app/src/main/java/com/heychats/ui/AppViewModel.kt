@@ -414,7 +414,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (streamingChatId != chatId) return
         val conv = AppStore.findChat(chatId)
         if (conv != null) {
-            val streamed = streamingText.trim()
+            // The live text is raw model output, so it can still contain tool syntax.
+            val streamed = ChatAgent.cleanAnswer(streamingText).trim()
             val text = outcome.text.ifBlank { streamed }.trim()
             val body = when {
                 text.isNotBlank() -> text
@@ -725,7 +726,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val pack = AppStore.selectedPack() ?: return
         if (imageJob != null && imageJob?.resultPath == null && imageJob?.error == null && imageJob?.cancelled != true) return
         val freeRam = availableRamBytes()
-        if (freeRam in 1 until (pack.sizeBytes * 1.15).toLong()) {
+        // Weights plus activations plus the ONNX Runtime arena need well over the file size.
+        if (freeRam in 1 until (pack.sizeBytes * 1.35).toLong() + 256L * 1024 * 1024) {
             imageJob = ImageJob("Failed", 0, steps, System.currentTimeMillis(), error = "This model needs about ${pack.sizeBytes / (1024 * 1024)} MB of memory but only ${freeRam / (1024 * 1024)} MB is free. Close other apps or pick a smaller model.")
             return
         }

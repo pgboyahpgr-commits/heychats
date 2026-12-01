@@ -61,6 +61,12 @@ class ImageEngine {
         val timeName: String,
         val contextName: String,
         val timeType: OnnxJavaType,
+        /**
+         * Extra required inputs some exports declare, such as the `timestep_cond` zeros tensor that
+         * LCM / SD-turbo UNets take. Feeding only three inputs made those graphs fail with
+         * "Missing Input: timestep_cond".
+         */
+        val extraInputs: List<Pair<String, LongArray>>,
     )
 
     fun isLoadedFor(pack: ImagePack): Boolean = currentDir == pack.dir && unet != null
@@ -166,19 +172,24 @@ class ImageEngine {
             val alphaT = alphasCumprod[t]
             val alphaPrev = if (idx == timesteps.size - 1) 1.0 else alphasCumprod[timesteps[idx + 1]]
 
-            val latentTensor = floatTensor(un, io.latentName, noise, latentShape)
-            val contextTensor = floatTensor(un, io.contextName, context, contextShape)
-            val timeTensor = timeTensor(io.timeType, t)
+            val inputs = HashMap<String, OnnxTensor>()
+            inputs[io.latentName] = floatTensor(un, io.latentName, noise, latentShape)
+            inputs[io.contextName] = floatTensor(un, io.contextName, context, contextShape)
+            inputs[io.timeName] = timeTensor(io.timeType, t)
+            // Optional tensors are constant zeros for the whole run (LCM uses them as "no
+            // classifier-free guidance embedding").
+            io.extraInputs.forEach { (name, shape) ->
+                val count = shape.fold(1L) { acc, dim -> acc * dim }.toInt()
+                inputs[name] = floatTensor(un, name, FloatArray(count), shape)
+            }
 
             val eps: FloatArray
             try {
-                un.run(mapOf(io.latentName to latentTensor, io.timeName to timeTensor, io.contextName to contextTensor)).use { result ->
+                un.run(inputs).use { result ->
                     eps = readRank4(result, 2, 4, latent)
                 }
             } finally {
-                latentTensor.close()
-                contextTensor.close()
-                timeTensor.close()
+                inputs.values.forEach { runCatching { it.close() } }
             }
 
             val scale = sqrt(1.0 - alphaT)
@@ -199,7 +210,9 @@ class ImageEngine {
         }
 
         onStatus("Decoding image…")
-        val scaled = FloatArray(total) { index -> if (index < latentDim) noise[index] / 0.18215f else 0f }
+        // Only the conditional half of the batch is decoded, so this must be exactly latentDim —
+        // allocating for the whole CFG batch made ORT reject the tensor for every generation.
+        val scaled = FloatArray(latentDim.toInt()) { index -> noise[index] / 0.18215f }
         val vaeName = vd.inputNames.first()
         val vaeShape = longArrayOf(1, 4, latent.toLong(), latent.toLong())
         val vaeTensor = floatTensor(vd, vaeName, scaled, vaeShape)
@@ -332,7 +345,9 @@ class ImageEngine {
             val info = node.info as? TensorInfo ?: continue
             val shape = info.shape
             val lower = name.lowercase()
-            if (shape.size <= 1 || lower.contains("timestep") || lower == "t") {
+            // `timestep_cond` is scalar-ish in name but shaped [batch, 256]: only the real
+            // timestep is 0-d or 1-d, so rank comes first.
+            if (shape.size <= 1) {
                 time = name
                 timeType = info.type
                 continue
@@ -353,11 +368,28 @@ class ImageEngine {
         val latentName = latent ?: "sample"
         var contextName = ctx ?: "encoder_hidden_states"
         if (contextName == latentName) contextName = "encoder_hidden_states"
+
+        // Everything not classified above still has to be fed, or ORT rejects the run.
+        val extras = ArrayList<Pair<String, LongArray>>()
+        for ((name, node) in session.inputInfo) {
+            if (name == latentName || name == contextName || name == time) continue
+            val info = node.info as? TensorInfo ?: continue
+            if (info.type != OnnxJavaType.FLOAT && info.type != OnnxJavaType.FLOAT16) continue
+            val declared = info.shape
+            // The leading axis is the batch (dynamic in these exports, and always 2 for
+            // classifier-free guidance). Any other dynamic axis cannot be guessed safely, so the
+            // input is left out and the runtime reports it.
+            if (declared.drop(1).any { it <= 0 }) continue
+            val shape = LongArray(declared.size) { index -> if (index == 0) 2L else declared[index] }
+            extras += name to shape
+        }
+
         return UnetIO(
             latentName = latentName,
             timeName = time ?: "timestep",
             contextName = contextName,
             timeType = timeType,
+            extraInputs = extras,
         )
     }
 

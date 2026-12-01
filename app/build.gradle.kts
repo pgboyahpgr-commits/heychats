@@ -12,8 +12,8 @@ android {
         applicationId = "com.heychats"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -86,8 +86,10 @@ dependencies {
     // Pinned to 0.19.1: 0.20.0 ships Java 25 bytecode that this AGP's dexer cannot read.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
 
-    // On-device Stable Diffusion (ONNX)
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // On-device Stable Diffusion (ONNX). 1.20 miscomputed the fused
+    // SkipLayerNormalization in SD 1.5 UNets ("Missing Input: …norm2.weight");
+    // 1.32 runs the same graph correctly.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     // Hugging Face search + downloads
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
