@@ -17,3 +17,4 @@ local.properties
 ui.xml
 emu.log
 .testpack/
+.release/
