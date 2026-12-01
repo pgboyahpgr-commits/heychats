@@ -236,6 +236,38 @@ class ChatAgent(
             }
         }
 
+        // A 0.6B model sometimes parrots the instructions instead of answering. One plain retry —
+        // no tools, no reasoning block — fixes the common case without another search round.
+        if ((finalText == EMPTY_ANSWER || echoesInstructions(finalText)) && !usedTools && imagePath == null) {
+            listener.onStatus("Answering…")
+            val plainPrompt = settings.systemPrompt.trim()
+            backend.beginTurn(history.dropLast(1), plainPrompt, settings)
+            val retryPrompt = if (backend.fullPrompt) {
+                Prompt.build(
+                    model = model,
+                    messages = working,
+                    systemPrompt = plainPrompt,
+                    applyTemplate = settings.applyChatTemplate && !Prompt.templatesInternally(model.fileName),
+                    contextBudget = settings.contextBudget,
+                )
+            } else {
+                userText
+            }
+            val retry = generateOnce(retryPrompt, null, settings, listener)
+            if (retry.error == null) {
+                val cleaned = cleanAnswer(retry.text)
+                val (clean, thinking) = splitThinking(cleaned)
+                val candidate = visible(clean, cleaned)
+                if (candidate != EMPTY_ANSWER && !echoesInstructions(candidate)) {
+                    finalText = candidate
+                    finalThinking = thinking ?: finalThinking
+                    if (retry.tps > 0) tps = retry.tps
+                    listener.onResetAnswer()
+                    listener.onToken(candidate)
+                }
+            }
+        }
+
         return Outcome(
             text = finalText,
             thinking = finalThinking,
@@ -349,6 +381,23 @@ class ChatAgent(
 
         const val EMPTY_ANSWER =
             "I couldn't get a usable answer from this model. Try sending the message again, or pick a larger model in Models."
+
+        /** Distinctive phrases from our own instructions, used to spot an answer that is really an echo. */
+        private val INSTRUCTION_MARKERS = listOf(
+            "you are heychats",
+            "to search, reply with one line",
+            "the app performs the search",
+            "never write search results yourself",
+            "put your private reasoning",
+            "be accurate. never repeat",
+            "if you are unsure, say so",
+        )
+
+        fun echoesInstructions(answer: String): Boolean {
+            val lower = answer.lowercase()
+            if (lower.length < 40) return false
+            return INSTRUCTION_MARKERS.any { lower.contains(it) }
+        }
 
         /** Removes tool syntax and invented result blocks that leaked into the visible answer. */
         fun cleanAnswer(raw: String): String {
