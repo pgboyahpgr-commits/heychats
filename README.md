@@ -3,6 +3,20 @@
 A local-first ChatGPT-style Android app. Chat, web access and image generation all run **on the
 phone** — no account, no API key, no server.
 
+## Downloads
+
+Install the latest build from [Releases](https://github.com/pgboyahpgr-commits/heychats/releases/latest):
+
+| APK | Size | Install it on |
+| --- | --- | --- |
+| [`HeyChats-1.1-arm64-v8a.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.1-arm64-v8a.apk) | 94 MB | **Any modern phone** — pick this one |
+| [`HeyChats-1.1-armeabi-v7a.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.1-armeabi-v7a.apk) | 53 MB | Older 32-bit phones |
+| [`HeyChats-1.1-x86_64.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.1-x86_64.apk) | 112 MB | Android emulators |
+
+Open the APK on the phone and allow "install unknown apps" when prompted. The app needs Android 8.0
+(API 26) or newer. No model is bundled: after installing, open **Models** and download one (Qwen3 0.6B
+tiny is 340 MB), then **Images** for a diffusion pack.
+
 ## What it does
 
 - **On-device chat** with Qwen3 / Gemma 3 / Gemma 4 / Qwen 2.5 in `.litertlm` and `.task` formats.
