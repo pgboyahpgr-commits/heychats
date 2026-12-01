@@ -1,0 +1,54 @@
+# HeyChats
+
+A local-first ChatGPT-style Android app. Chat, web access and image generation all run **on the
+phone** — no account, no API key, no server.
+
+## What it does
+
+- **On-device chat** with Qwen3 / Gemma 3 / Gemma 4 / Qwen 2.5 in `.litertlm` and `.task` formats.
+  `.litertlm` models run on the stateful LiteRT-LM runtime (KV cache kept between turns);
+  `.task` models run on MediaPipe LLM Inference.
+- **Free web search** with no key: DuckDuckGo Lite → Google basic HTML → Bing RSS → Wikipedia,
+  with a relevance filter so a tiny model does not answer from unrelated headlines.
+- **Self-reprompting agent**: the model writes a `<thinking>` block, may emit `SEARCH:` / `OPEN:`
+  tool calls, sees the real results in an `<observation>` block, then rewrites and self-reviews.
+- **Image generation** offline with ONNX Runtime (Stable Diffusion 1.5 / DreamShaper LCM, DDIM +
+  classifier-free guidance, fp32 or fp16 graphs).
+- **Downloads** in a foreground service with a live progress notification and a cancel action.
+- Vision prompts for multimodal models, markdown rendering, source chips, gallery, chat export.
+
+## Build
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+Outputs one APK per ABI in `app/build/outputs/apk/release/`:
+
+| APK | Size |
+| --- | --- |
+| `app-arm64-v8a-release.apk` | ~80 MB (use this on any modern phone) |
+| `app-armeabi-v7a-release.apk` | ~42 MB (older 32-bit phones) |
+| `app-x86_64-release.apk` | ~93 MB (emulators) |
+
+The release build is R8-minified and resource-shrunk, signed with the debug key so it can be
+side-loaded directly. The previous universal debug APK was 284 MB because it carried native
+libraries for four architectures.
+
+Requires JDK 17+, Android SDK 35, and a device on Android 8.0 (API 26) or newer.
+
+## Getting models
+
+Open **Models**, pick a curated entry and tap Get. Start with **Qwen3 0.6B · tiny** (340 MB).
+Model files are stored in the app's private `files/models` directory and are listed in the app's
+own catalogue; nothing is bundled in the APK.
+
+For images, open **Images** and download **DreamShaper LCM** (~2 GB). fp32 is recommended: ONNX
+Runtime's CPU execution provider does not implement the fp16 convolution nodes used by the smaller
+exports. Phones need 6 GB+ of RAM for image generation.
+
+## Notes
+
+- The app unloads the chat model while an image is rendering (and the image model while chatting)
+  so two multi-gigabyte models are never resident at once.
+- `./gradlew :app:assembleDebug` also produces per-ABI debug APKs.
