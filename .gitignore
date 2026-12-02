@@ -18,3 +18,5 @@ ui.xml
 emu.log
 .testpack/
 .release/
+keystore.properties
+heychats-release.jks

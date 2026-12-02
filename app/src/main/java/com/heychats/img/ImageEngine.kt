@@ -7,6 +7,8 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.graphics.Bitmap
 import android.util.Log
+import com.heychats.data.ImageModelSpec
+import com.heychats.data.ImageModels
 import com.heychats.data.ImagePack
 import java.io.File
 import java.nio.ByteBuffer
@@ -46,6 +48,13 @@ class ImageEngine {
     private var tokenizer: ClipTokenizer? = null
     private var currentDir: String? = null
     private var unetIO: UnetIO? = null
+
+    /**
+     * LCM-distilled checkpoints must be sampled with the consistency-model boundary conditions, not
+     * a plain DDIM update. Detected from the checkpoint family first (see [ImageModelSpec.lcm]) and
+     * from the graph itself as a fallback: LCM UNets take the extra `timestep_cond` input.
+     */
+    private var lcm = false
 
     data class Params(
         val prompt: String,
@@ -96,6 +105,11 @@ class ImageEngine {
             unet = env.createSession(un.absolutePath, opts)
             vae = env.createSession(vd.absolutePath, opts)
             unetIO = detectUnetIO(unet!!)
+            val spec = ImageModels.forPack(pack)
+            lcm = spec?.lcm ?: run {
+                val extra = unetIO?.extraInputs?.map { it.first.lowercase() } ?: emptyList()
+                extra.any { it.contains("timestep_cond") || it.contains("guidance") }
+            }
             currentDir = pack.dir
             null
         } catch (t: Throwable) {
@@ -126,60 +140,46 @@ class ImageEngine {
         System.arraycopy(uncond, 0, context, 0, 77 * dim)
         System.arraycopy(cond, 0, context, 77 * dim, 77 * dim)
 
-        val total = (2 * latentDim).toInt()
+        val latentCount = latentDim.toInt()
         val rand = Random(p.seed)
-        val noise = FloatArray(total)
-        var spare = 0.0
-        var hasSpare = false
-        var i = 0
-        while (i < total) {
-            if (hasSpare) {
-                noise[i] = spare.toFloat()
-                hasSpare = false
-                i++
-                continue
-            }
-            var u1: Double
-            do {
-                u1 = rand.nextDouble()
-            } while (u1 <= 1e-9)
-            val u2 = rand.nextDouble()
-            val mag = sqrt(-2.0 * ln(u1))
-            noise[i] = (mag * cos(2 * Math.PI * u2)).toFloat()
-            spare = mag * sin(2 * Math.PI * u2)
-            hasSpare = true
-            i++
-        }
+        val noiseSource = Gaussian(rand)
+        // A single latent drives both halves of the classifier-free-guidance batch. Keeping one
+        // copy is what makes CFG correct: the previous code advanced only the first half, so the
+        // unconditional branch kept seeing pure initial noise at every step and the guided
+        // prediction turned into coloured noise.
+        val latentBuf = FloatArray(latentCount) { noiseSource.nextFloat() }
+        val cfgBatch = FloatArray(2 * latentCount)
 
         val (alphasCumprod, _) = scaledLinearSchedule(1000)
         val steps = p.steps.coerceIn(1, 50)
-        val timesteps = ArrayList<Int>(steps)
-        if (steps == 1) {
-            timesteps.add(999)
-        } else {
-            for (s in 0 until steps) {
-                val t = (999.0 - s * (999.0 / (steps - 1))).roundToInt()
-                timesteps.add(t.coerceIn(0, 999))
-            }
-        }
+        val timesteps = if (lcm) lcmTimesteps(steps) else ddimTimesteps(steps)
 
         onStatus("Diffusing…")
         onStep(0, steps)
         val latentShape = longArrayOf(2, 4, latent.toLong(), latent.toLong())
         val contextShape = longArrayOf(2, 77, dim.toLong())
+        val guidance = p.guidance.coerceAtLeast(1f)
         for (idx in timesteps.indices) {
             val t = timesteps[idx]
-            val alphaT = alphasCumprod[t]
-            val alphaPrev = if (idx == timesteps.size - 1) 1.0 else alphasCumprod[timesteps[idx + 1]]
+            val last = idx == timesteps.size - 1
+            val alphaT = alphasCumprod[t.coerceIn(0, 999)]
+            val alphaPrev = if (last) {
+                1.0
+            } else {
+                alphasCumprod[timesteps[idx + 1].coerceIn(0, 999)]
+            }
+
+            System.arraycopy(latentBuf, 0, cfgBatch, 0, latentCount)
+            System.arraycopy(latentBuf, 0, cfgBatch, latentCount, latentCount)
 
             val inputs = HashMap<String, OnnxTensor>()
-            inputs[io.latentName] = floatTensor(un, io.latentName, noise, latentShape)
+            inputs[io.latentName] = floatTensor(un, io.latentName, cfgBatch, latentShape)
             inputs[io.contextName] = floatTensor(un, io.contextName, context, contextShape)
             inputs[io.timeName] = timeTensor(io.timeType, t)
             // Optional tensors are constant zeros for the whole run (LCM uses them as "no
             // classifier-free guidance embedding").
             io.extraInputs.forEach { (name, shape) ->
-                val count = shape.fold(1L) { acc, dim -> acc * dim }.toInt()
+                val count = shape.fold(1L) { acc, axis -> acc * axis }.toInt()
                 inputs[name] = floatTensor(un, name, FloatArray(count), shape)
             }
 
@@ -192,27 +192,40 @@ class ImageEngine {
                 inputs.values.forEach { runCatching { it.close() } }
             }
 
-            val scale = sqrt(1.0 - alphaT)
-            val invSqrtAlpha = 1.0 / sqrt(alphaT)
+            val sqrtAlpha = sqrt(alphaT)
+            val sqrtBeta = sqrt(1.0 - alphaT)
             val sqrtPrev = sqrt(alphaPrev)
             val sqrtOneMinusPrev = sqrt(1.0 - alphaPrev)
-            val latentCount = latentDim.toInt()
-            val guidance = p.guidance
+            // Consistency-model boundary conditions (sigma_data = 0.5, timestep_scaling = 10).
+            val scaledT = t * 10.0
+            val sigmaSq = 0.25
+            val cSkip = sigmaSq / (scaledT * scaledT + sigmaSq)
+            val cOut = scaledT / sqrt(scaledT * scaledT + sigmaSq)
             for (j in 0 until latentCount) {
                 val uncondEps = eps[j]
                 val condEps = eps[j + latentCount]
                 val guided = uncondEps + guidance * (condEps - uncondEps)
-                val x = noise[j].toDouble()
-                val predX0 = (x - scale * guided) * invSqrtAlpha
-                noise[j] = (sqrtPrev * predX0 + sqrtOneMinusPrev * guided).toFloat()
+                val x = latentBuf[j].toDouble()
+                if (lcm) {
+                    // LCM: epsilon prediction -> x0 -> boundary-condition denoise -> renoise.
+                    val predX0 = (x - sqrtBeta * guided) / sqrtAlpha
+                    val denoised = cOut * predX0 + cSkip * x
+                    latentBuf[j] = if (last) {
+                        denoised.toFloat()
+                    } else {
+                        (sqrtPrev * denoised + sqrtOneMinusPrev * noiseSource.next()).toFloat()
+                    }
+                } else {
+                    // DDIM, deterministic.
+                    val predX0 = (x - sqrtBeta * guided) / sqrtAlpha
+                    latentBuf[j] = (sqrtPrev * predX0 + sqrtOneMinusPrev * guided).toFloat()
+                }
             }
             onStep(idx + 1, steps)
         }
 
         onStatus("Decoding image…")
-        // Only the conditional half of the batch is decoded, so this must be exactly latentDim —
-        // allocating for the whole CFG batch made ORT reject the tensor for every generation.
-        val scaled = FloatArray(latentDim.toInt()) { index -> noise[index] / 0.18215f }
+        val scaled = FloatArray(latentCount) { index -> latentBuf[index] / 0.18215f }
         val vaeName = vd.inputNames.first()
         val vaeShape = longArrayOf(1, 4, latent.toLong(), latent.toLong())
         val vaeTensor = floatTensor(vd, vaeName, scaled, vaeShape)
@@ -425,6 +438,54 @@ class ImageEngine {
             else -> (1f + mant / 1024f) * Math.pow(2.0, (exp - 15).toDouble()).toFloat()
         }
         return if (sign == 1) -value else value
+    }
+
+    /**
+     * LCM inference timesteps: pick `steps` points off the 50-point distillation grid
+     * (`k = 1000 / 50`, grid = `i * k - 1`), evenly spaced in indices, highest first.
+     * For 8 steps on SD 1.5 this is 999, 879, 759, 639, 499, 379, 259, 139.
+     */
+    internal fun lcmTimesteps(steps: Int): IntArray {
+        val origin = 50
+        val k = 1000 / origin
+        val grid = IntArray(origin) { (it + 1) * k - 1 } // 19, 39, … 999
+        val descending = grid.reversedArray()
+        val n = steps.coerceIn(1, origin)
+        return IntArray(n) { index ->
+            val source = kotlin.math.floor(index.toDouble() * origin / n).toInt().coerceIn(0, origin - 1)
+            descending[source]
+        }
+    }
+
+    /** DDIM timesteps: evenly spaced from 999 down to 0. */
+    internal fun ddimTimesteps(steps: Int): IntArray {
+        val n = steps.coerceIn(1, 50)
+        if (n == 1) return intArrayOf(999)
+        return IntArray(n) { s -> (999.0 - s * (999.0 / (n - 1))).roundToInt().coerceIn(0, 999) }
+    }
+
+    /** Box-Muller Gaussian stream; deterministic for a seed, and shared by every step. */
+    internal class Gaussian(private val rand: Random) {
+        private var spare = 0.0
+        private var hasSpare = false
+
+        fun next(): Double {
+            if (hasSpare) {
+                hasSpare = false
+                return spare
+            }
+            var u1: Double
+            do {
+                u1 = rand.nextDouble()
+            } while (u1 <= 1e-12)
+            val u2 = rand.nextDouble()
+            val mag = sqrt(-2.0 * ln(u1))
+            spare = mag * sin(2 * Math.PI * u2)
+            hasSpare = true
+            return mag * cos(2 * Math.PI * u2)
+        }
+
+        fun nextFloat(): Float = next().toFloat()
     }
 
     private fun scaledLinearSchedule(n: Int): Pair<DoubleArray, DoubleArray> {

@@ -26,8 +26,9 @@ tiny is 340 MB), then **Images** for a diffusion pack.
   with a relevance filter so a tiny model does not answer from unrelated headlines.
 - **Self-reprompting agent**: the model writes a `<thinking>` block, may emit `SEARCH:` / `OPEN:`
   tool calls, sees the real results in an `<observation>` block, then rewrites and self-reviews.
-- **Image generation** offline with ONNX Runtime (Stable Diffusion 1.5 / DreamShaper LCM, DDIM +
-  classifier-free guidance, fp32 or fp16 graphs).
+- **Image generation** offline with ONNX Runtime (Stable Diffusion 1.5 / DreamShaper LCM, fp32 or
+  fp16 graphs). DDIM checkpoints use the deterministic DDIM update; LCM checkpoints use the
+  consistency-model boundary conditions and renoising, which is what they are distilled for.
 - **Downloads** in a foreground service with a live progress notification and a cancel action.
 - Vision prompts for multimodal models, markdown rendering, source chips, gallery, chat export.
 
@@ -36,6 +37,16 @@ tiny is 340 MB), then **Images** for a diffusion pack.
 ```bash
 ./gradlew :app:assembleRelease
 ```
+
+Run the unit tests (scheduler maths, CLIP tokenisation, chat tool handling):
+
+```bash
+./gradlew :app:testDebugUnitTest
+```
+
+CI builds the app and runs the tests on every push. Release builds are signed with a real upload key
+when `keystore.properties` exists next to this README (the keystore itself is never committed), and with
+the debug key otherwise so a fresh clone can still side-load the APK.
 
 Outputs one APK per ABI in `app/build/outputs/apk/release/`:
 
@@ -66,3 +77,7 @@ exports. Phones need 6 GB+ of RAM for image generation.
 - The app unloads the chat model while an image is rendering (and the image model while chatting)
   so two multi-gigabyte models are never resident at once.
 - `./gradlew :app:assembleDebug` also produces per-ABI debug APKs.
+
+## License
+
+[MIT](LICENSE).

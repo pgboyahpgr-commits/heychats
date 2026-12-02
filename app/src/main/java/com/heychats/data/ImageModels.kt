@@ -25,6 +25,11 @@ data class ImageModelSpec(
     val badge: String,
     val fp16: Boolean,
     val files: List<String>,
+    /**
+     * LCM-distilled checkpoint: needs the consistency-model sampler (boundary conditions +
+     * renoising), not plain DDIM. Selected in [com.heychats.img.ImageEngine] at load time.
+     */
+    val lcm: Boolean = false,
 )
 
 object ImageModels {
@@ -54,6 +59,7 @@ object ImageModels {
             badge = "2 GB",
             fp16 = false,
             files = BASE_FILES + listOf("unet/model.onnx_data", "vae_decoder/model.onnx_data"),
+            lcm = true,
         ),
         ImageModelSpec(
             id = "lcm-dreamshaper-fp16",
@@ -68,6 +74,7 @@ object ImageModels {
             badge = "2 GB",
             fp16 = true,
             files = BASE_FILES,
+            lcm = true,
         ),
         ImageModelSpec(
             id = "lcm-dreamshaper-fp32",
@@ -82,6 +89,7 @@ object ImageModels {
             badge = "4.1 GB",
             fp16 = false,
             files = BASE_FILES + listOf("unet/model.onnx_data"),
+            lcm = true,
         ),
         ImageModelSpec(
             id = "sd15",

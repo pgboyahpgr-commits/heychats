@@ -549,7 +549,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 publish(key, DownloadProgress(key, label, 0, file.size, status = "Connecting…"))
                 awaitNetworkIfNeeded(key, label, file.size)
-                val ok = Downloader.downloadFile(repoId, file.path, dest, token) { d, t, s ->
+                val ok = Downloader.downloadFile(repoId, file.path, dest, token, expectedSha256 = file.sha256) { d, t, s ->
                     publish(key, DownloadProgress(key, label, d, if (t > 0) t else file.size, s, status = "Downloading"))
                 }
                 if (ok) {
@@ -637,7 +637,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val dest = File(packDir, path)
                 activeParts.add(dest.absolutePath + ".part")
                 try {
-                    val ok = Downloader.downloadFile(spec.repoId, path, dest, token) { d, _, s ->
+                    val ok = Downloader.downloadFile(spec.repoId, path, dest, token, expectedSha256 = listed[path]?.sha256) { d, _, s ->
                         publish(
                             key,
                             DownloadProgress(

@@ -109,9 +109,7 @@ class ClipTokenizer(
         const val EOS = 49407L
 
         fun fromFiles(vocabJson: String, mergesTxt: String): ClipTokenizer {
-            val vocab = LinkedHashMap<String, Int>()
-            val root = org.json.JSONObject(vocabJson)
-            for (key in root.keys()) vocab[key] = root.optInt(key)
+            val vocab = parseVocab(vocabJson)
             val pairs = mergesTxt.lineSequence()
                 .filter { it.isNotBlank() && !it.startsWith("#version") }
                 .mapNotNull { line ->
@@ -120,6 +118,60 @@ class ClipTokenizer(
                 }
                 .toList()
             return ClipTokenizer(vocab, pairs)
+        }
+
+        /**
+         * Reads `{"token": id, …}` without org.json, so the tokenizer is a plain JVM class and
+         * can be unit-tested off-device (the Android org.json stub throws in unit tests).
+         */
+        internal fun parseVocab(json: String): Map<String, Int> {
+            val out = LinkedHashMap<String, Int>()
+            var i = 0
+            while (i < json.length) {
+                while (i < json.length && json[i] != '"') i++
+                if (i >= json.length) break
+                i++
+                val key = StringBuilder()
+                while (i < json.length && json[i] != '"') {
+                    if (json[i] == '\\' && i + 1 < json.length) {
+                        i++
+                        when (val c = json[i]) {
+                            'n' -> key.append('\n')
+                            't' -> key.append('\t')
+                            'r' -> key.append('\r')
+                            'b' -> key.append('\b')
+                            'f' -> key.append('\u000C')
+                            'u' -> {
+                                if (i + 4 < json.length) {
+                                    key.append(json.substring(i + 1, i + 5).toIntOrNull(16)?.toChar() ?: '?')
+                                    i += 4
+                                }
+                            }
+                            else -> key.append(c)
+                        }
+                        i++
+                    } else {
+                        key.append(json[i])
+                        i++
+                    }
+                }
+                i++
+                while (i < json.length && (json[i].isWhitespace() || json[i] == ':')) i++
+                if (i < json.length && json[i] == '"') {
+                    // String value: not an id, skip it.
+                    i++
+                    while (i < json.length && json[i] != '"') {
+                        if (json[i] == '\\') i++
+                        i++
+                    }
+                    i++
+                    continue
+                }
+                val start = i
+                while (i < json.length && (json[i] == '-' || json[i].isDigit())) i++
+                if (i > start) key.toString().let { out[it] = json.substring(start, i).toInt() }
+            }
+            return out
         }
     }
 }

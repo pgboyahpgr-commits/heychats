@@ -279,6 +279,8 @@ data class HfModel(
 data class HfFile(
     val path: String,
     val size: Long,
+    /** SHA-256 published by the Hub for large (LFS) files; null when the Hub does not give one. */
+    val sha256: String? = null,
 )
 
 fun JSONObject.optStringOrNull(key: String): String? =

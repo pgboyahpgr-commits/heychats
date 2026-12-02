@@ -43,6 +43,20 @@ object Downloader {
     fun urlFor(repoId: String, path: String): String =
         "https://huggingface.co/$repoId/resolve/main/$path?download=true"
 
+    /** SHA-256 of a finished file, in the lowercase hex form the Hub publishes. */
+    fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered(1 shl 20).use { input ->
+            val buffer = ByteArray(1 shl 20)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     /**
      * Downloads [path] of [repoId] into [dest]. Returns true on success.
      * [onProgress] is invoked on the IO dispatcher with the latest counters.
@@ -53,6 +67,8 @@ object Downloader {
         dest: File,
         token: String,
         existingBytes: Long = 0L,
+        /** When the Hub publishes a SHA-256, a mismatching file is discarded and downloaded again. */
+        expectedSha256: String? = null,
         onProgress: (downloaded: Long, total: Long, speed: Double) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
         dest.parentFile?.mkdirs()
@@ -132,6 +148,10 @@ object Downloader {
                         throw IllegalStateException("Incomplete download")
                     }
                     part.renameTo(dest)
+                    if (!verify(dest, expectedSha256)) {
+                        dest.delete()
+                        throw IllegalStateException("Checksum mismatch")
+                    }
                     return@withContext true
                 }
             } catch (c: CancellationException) {
@@ -143,5 +163,13 @@ object Downloader {
             }
         }
         false
+    }
+
+    private fun verify(file: File, expected: String?): Boolean {
+        if (expected.isNullOrBlank()) return true
+        val actual = runCatching { sha256(file) }.getOrNull()
+        if (actual.equals(expected.trim(), ignoreCase = true)) return true
+        Log.e("Downloader", "checksum mismatch for ${file.name}")
+        return false
     }
 }

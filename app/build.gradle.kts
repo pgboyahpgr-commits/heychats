@@ -1,19 +1,40 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// A real upload key keeps upgrades installable across builds. The keystore and its passwords stay
+// out of version control; without them (CI, fresh clones) the debug key is used so builds still run.
+val uploadKey = rootProject.file("keystore.properties")
+val hasUploadKey = uploadKey.exists()
+val uploadKeyProps = Properties().apply {
+    if (hasUploadKey) uploadKey.inputStream().use { load(it) }
+}
+
 android {
     namespace = "com.heychats"
     compileSdk = 35
+
+    signingConfigs {
+        if (hasUploadKey) {
+            create("release") {
+                storeFile = rootProject.file(uploadKeyProps.getProperty("storeFile"))
+                storePassword = uploadKeyProps.getProperty("storePassword")
+                keyAlias = uploadKeyProps.getProperty("keyAlias")
+                keyPassword = uploadKeyProps.getProperty("keyPassword")
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "com.heychats"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -24,8 +45,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so the slim APK can be side-loaded like the debug build.
-            signingConfig = signingConfigs.getByName("debug")
+            // Real upload key when keystore.properties exists; otherwise the debug key so the
+            // slim APK can still be side-loaded.
+            signingConfig = if (hasUploadKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
 
@@ -93,4 +115,6 @@ dependencies {
 
     // Hugging Face search + downloads
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

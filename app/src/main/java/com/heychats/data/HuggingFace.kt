@@ -81,7 +81,10 @@ object HuggingFace {
                 val size = o.optLong("size", 0L)
                 val lfs = o.optJSONObject("lfs")
                 val lfsSize = lfs?.optLong("size", 0L) ?: 0L
-                HfFile(o.optString("path"), if (lfsSize > 0) lfsSize else size)
+                // LFS files carry their SHA-256 in lfs.oid, which is what lets the downloader
+                // reject a truncated or corrupted multi-GB pack before the engine tries to load it.
+                val sha = lfs?.optString("oid")?.takeIf { it.length == 64 } ?: o.optString("oid").takeIf { it.length == 64 }
+                HfFile(o.optString("path"), if (lfsSize > 0) lfsSize else size, sha)
             }
         }.getOrDefault(emptyList())
     }
