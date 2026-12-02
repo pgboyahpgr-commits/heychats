@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
@@ -84,7 +85,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ImagesScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
+fun ImagesScreen(vm: AppViewModel, onOpenModels: () -> Unit, onMenu: () -> Unit) {
     val packs by vm.packs.collectAsState()
     val gallery by vm.gallery.collectAsState()
     val downloads by vm.downloads.collectAsState()
@@ -128,9 +129,14 @@ fun ImagesScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                    }
+                },
                 title = {
                     Column {
-                        Text("Image Studio", style = MaterialTheme.typography.titleLarge)
+                        Text("Images", style = MaterialTheme.typography.titleLarge)
                         Text(
                             selectedPack?.let { "${it.name} · ${formatBytes(it.sizeBytes)}" } ?: "Stable Diffusion · on device",
                             style = MaterialTheme.typography.labelSmall,
@@ -418,7 +424,7 @@ fun ImagesScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
                     }
                 }
 
-                item { SectionTitle("Gallery", trailing = { Text("${gallery.size} images", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }) }
+                item { SectionTitle("Gallery", trailing = { Text("${gallery.size} ${if (gallery.size == 1) "image" else "images"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }) }
 
                 if (gallery.isEmpty()) {
                     item {

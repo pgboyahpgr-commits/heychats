@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,7 +84,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelsScreen(vm: AppViewModel) {
+fun ModelsScreen(vm: AppViewModel, onMenu: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var kind by rememberSaveable { mutableStateOf(ModelKind.CHAT) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -131,6 +132,11 @@ fun ModelsScreen(vm: AppViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                    }
+                },
                 title = { Text("Models", style = MaterialTheme.typography.titleLarge) },
                 actions = {
                     val total = models.sumOf { it.sizeBytes } + packs.sumOf { it.sizeBytes }

@@ -11,28 +11,34 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Check
@@ -50,23 +56,28 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -79,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -86,6 +98,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.heychats.chat.ChatAgent
@@ -101,6 +114,7 @@ import com.heychats.ui.Pill
 import com.heychats.ui.Speech
 import com.heychats.ui.TypingDots
 import com.heychats.ui.formatBytes
+import com.heychats.ui.modelDisplayName
 import com.heychats.ui.shareText
 import com.heychats.ui.theme.Emerald
 import kotlinx.coroutines.launch
@@ -110,7 +124,10 @@ import kotlinx.coroutines.launch
 fun ChatScreen(
     vm: AppViewModel,
     chatId: Long,
+    initialPrompt: String = "",
     onBack: () -> Unit,
+    onMenu: () -> Unit,
+    onNewChat: () -> Unit,
     onOpenModels: () -> Unit,
 ) {
     val chats by vm.chats.collectAsState()
@@ -125,15 +142,17 @@ fun ChatScreen(
     var attachment by remember { mutableStateOf<String?>(null) }
     var modelMenu by remember { mutableStateOf(false) }
     var overflowMenu by remember { mutableStateOf(false) }
-    var toolsMenu by remember { mutableStateOf(false) }
+    var addSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ChatMessage?>(null) }
     var editingText by remember { mutableStateOf("") }
     var renaming by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(conversation?.title ?: "") }
+    var promptSent by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -169,6 +188,14 @@ fun ChatScreen(
     val streamingHere = vm.streamingChatId == chatId
     val messageCount = conversation?.messages?.size ?: 0
 
+    // A suggestion tapped on the home screen arrives as a route argument and is sent once.
+    LaunchedEffect(initialPrompt, conversation?.id) {
+        if (!promptSent && initialPrompt.isNotBlank() && conversation != null && conversation.messages.isEmpty()) {
+            promptSent = true
+            vm.send(chatId, initialPrompt.trim(), null)
+        }
+    }
+
     // Animate only when the number of messages changes. Re-running an animated scroll for every
     // streamed token (about 30 times a second) queued animations and made long replies stutter.
     LaunchedEffect(messageCount) {
@@ -195,8 +222,8 @@ fun ChatScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .imePadding()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         TopAppBar(
             navigationIcon = {
@@ -205,43 +232,39 @@ fun ChatScreen(
                 }
             },
             title = {
-                Column {
-                    Text(
-                        conversation?.title ?: "Chat",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        buildString {
-                            append(activeModel?.name?.take(30) ?: "No model loaded")
-                            if (vm.modelLoading) append(" · loading…")
-                            if (settings.webSearch) append(" · web")
-                            if (settings.deepThink) append(" · reasoning")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            },
-            actions = {
                 Box {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.padding(end = 4.dp).clickable { modelMenu = true },
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { modelMenu = true }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(Emerald))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Model", style = MaterialTheme.typography.labelSmall)
+                        Column(Modifier.widthIn(max = 210.dp)) {
+                            Text(
+                                conversation?.title ?: "Chat",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                buildString {
+                                    append(activeModel?.let { modelDisplayName(it.name) } ?: "No model")
+                                    if (vm.modelLoading) append(" · loading")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
                         if (chatModels.isEmpty()) {
-                            DropdownMenuItem(text = { Text("No models installed") }, onClick = { modelMenu = false; onOpenModels() })
+                            DropdownMenuItem(
+                                text = { Text("No models installed") },
+                                onClick = { modelMenu = false; onOpenModels() },
+                            )
                         }
                         chatModels.forEach { model ->
                             DropdownMenuItem(
@@ -257,17 +280,25 @@ fun ChatScreen(
                                 },
                                 trailingIcon = {
                                     if (model.id == activeModel?.id) {
-                                        Box(Modifier.size(7.dp).clip(CircleShape).background(Emerald))
+                                        Box(
+                                            Modifier.size(7.dp).clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
                                     }
                                 },
-                                onClick = {
-                                    modelMenu = false
-                                    vm.selectChatModel(model.id)
-                                },
+                                onClick = { modelMenu = false; vm.selectChatModel(model.id) },
                             )
                         }
-                        DropdownMenuItem(text = { Text("Manage models…") }, onClick = { modelMenu = false; onOpenModels() })
+                        DropdownMenuItem(
+                            text = { Text("Manage models…") },
+                            onClick = { modelMenu = false; onOpenModels() },
+                        )
                     }
+                }
+            },
+            actions = {
+                IconButton(onClick = onNewChat) {
+                    Icon(Icons.Filled.Edit, contentDescription = "New chat")
                 }
                 Box {
                     IconButton(onClick = { overflowMenu = true }) {
@@ -311,7 +342,7 @@ fun ChatScreen(
         if (vm.modelError != null) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Column(Modifier.padding(14.dp)) {
@@ -343,18 +374,19 @@ fun ChatScreen(
             val messages = conversation?.messages ?: emptyList()
             if (messages.isEmpty() && !streamingHere) {
                 EmptyState(
-                    title = "Ask anything",
+                    title = "How can I help?",
                     body = if (activeModel == null)
-                        "Install a model from the Models tab, then chat entirely offline."
+                        "Install a model from the Models page, then chat entirely offline."
                     else "Chatting with ${activeModel.name}. Everything stays on this phone — attach a photo for vision models.",
+                    fillHeight = true,
                     action = {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Pill("Explain quantum computing", selected = true, onClick = { input = "Explain quantum computing in simple words." })
-                            Pill("Write a poem about the ocean", selected = true, onClick = { input = "Write a short poem about the ocean." })
-                            Pill("Summarise a long article", selected = true, onClick = { input = "Summarise the key points of this article:\n\n" })
+                            Pill("Explain quantum computing", onClick = { input = "Explain quantum computing in simple words." })
+                            Pill("Write a poem about the ocean", onClick = { input = "Write a short poem about the ocean." })
+                            Pill("Summarise a long article", onClick = { input = "Summarise the key points of this article:\n\n" })
                         }
                     },
                 )
@@ -363,8 +395,10 @@ fun ChatScreen(
                     state = listState,
                     reverseLayout = true,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
                     if (streamingHere) {
                         item(key = "streaming") {
@@ -411,15 +445,15 @@ fun ChatScreen(
         if (activeModel == null) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Install a model to chat", style = MaterialTheme.typography.titleMedium)
+                        Text("Install a model to chat", style = MaterialTheme.typography.titleSmall)
                         Text(
                             "Start with a 340 MB model — it downloads in seconds.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -489,168 +523,155 @@ fun ChatScreen(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = "Attachment",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)),
+                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)),
                         )
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f),
+                            color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f),
                             modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).clickable { attachment = null },
                         ) {
                             Icon(
                                 Icons.Filled.Close,
                                 contentDescription = "Remove",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(18.dp).padding(2.dp),
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp).padding(2.dp),
                             )
                         }
                     }
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    if (activeModel?.vision == true) "Vision model will look at this image"
-                    else "This model is text-only — it will ignore the image",
+                    if (activeModel?.vision == true) "The vision model will look at this image"
+                    else "This model is text-only — the image will be ignored",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        Surface(color = MaterialTheme.colorScheme.background) {
-            Column {
+        Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (settings.webSearch) SmallChip(Icons.Filled.Public, "Web")
+                if (settings.deepThink) SmallChip(Icons.Filled.Psychology, "Reasoning")
+                if (settings.selfReview) SmallChip(Icons.Filled.Refresh, "Sources")
+                if (!settings.webSearch && !settings.deepThink && !settings.selfReview) {
+                    Text(
+                        "Local answers only",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            ) {
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                        .padding(start = 16.dp, top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    if (settings.webSearch) Pill("Web search", selected = true)
-                    if (settings.deepThink) Pill("Reasoning", selected = true)
-                    if (settings.selfReview) Pill("Source check", selected = true)
-                    if (!settings.webSearch && !settings.deepThink) {
-                        Text(
-                            "Local answers only",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    IconButton(onClick = { addSheet = true }) {
+                        Icon(Icons.Filled.Add, contentDescription = "Add to message", modifier = Modifier.size(22.dp))
+                    }
+                    TextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp, max = 160.dp),
+                        placeholder = { Text("Ask anything", style = MaterialTheme.typography.bodyLarge) },
+                        textStyle = MaterialTheme.typography.bodyLarge,
+                        maxLines = 6,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
+                    )
+                    IconButton(onClick = { startVoiceInput() }, enabled = !streamingHere) {
+                        Icon(Icons.Filled.Mic, contentDescription = "Voice input", modifier = Modifier.size(21.dp))
+                    }
+                    FilledIconButton(
+                        onClick = { if (streamingHere) vm.cancelGeneration() else submit() },
+                        modifier = Modifier.size(38.dp).padding(bottom = 1.dp),
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (streamingHere) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.onSurface,
+                            contentColor = if (streamingHere) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surface,
+                        ),
+                    ) {
+                        Icon(
+                            if (streamingHere) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
+                            contentDescription = if (streamingHere) "Stop" else "Send",
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Box {
-                        IconButton(onClick = { toolsMenu = true }) {
-                            Icon(Icons.Filled.Add, contentDescription = "Add to message")
-                        }
-                        DropdownMenu(expanded = toolsMenu, onDismissRequest = { toolsMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Attach photo") },
-                                leadingIcon = { Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null) },
-                                onClick = {
-                                    toolsMenu = false
-                                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Attach document (PDF, Office, text)") },
-                                leadingIcon = { Icon(Icons.Filled.Description, contentDescription = null) },
-                                onClick = {
-                                    toolsMenu = false
-                                    runCatching {
-                                        docPicker.launch(
-                                            arrayOf(
-                                                "application/pdf",
-                                                "text/plain",
-                                                "text/markdown",
-                                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                            )
-                                        )
-                                    }.onFailure {
-                                        Toast.makeText(context, "No file picker available", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(if (settings.webSearch) "Web search is on" else "Web search is off")
-                                        Text(
-                                            "Free and unlimited, no API key",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                },
-                                leadingIcon = { Icon(Icons.Filled.Public, contentDescription = null) },
-                                trailingIcon = {
-                                    if (settings.webSearch) Icon(Icons.Filled.Check, contentDescription = null)
-                                },
-                                onClick = { vm.updateSettings { it.copy(webSearch = !it.webSearch) } },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(if (settings.deepThink) "Reasoning is on" else "Reasoning is off")
-                                        Text(
-                                            "Model thinks before answering",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                },
-                                leadingIcon = { Icon(Icons.Filled.Psychology, contentDescription = null) },
-                                trailingIcon = {
-                                    if (settings.deepThink) Icon(Icons.Filled.Check, contentDescription = null)
-                                },
-                                onClick = { vm.updateSettings { it.copy(deepThink = !it.deepThink) } },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(if (settings.selfReview) "Source check is on" else "Source check is off")
-                                        Text(
-                                            "Re-reads the answer against sources",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                },
-                                leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
-                                trailingIcon = {
-                                    if (settings.selfReview) Icon(Icons.Filled.Check, contentDescription = null)
-                                },
-                                onClick = { vm.updateSettings { it.copy(selfReview = !it.selfReview) } },
-                            )
-                        }
-                    }
-                    IconButton(onClick = { startVoiceInput() }, enabled = !streamingHere) {
-                        Icon(Icons.Filled.Mic, contentDescription = "Voice input")
-                    }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    modifier = Modifier.weight(1f).heightIn(min = 52.dp, max = 168.dp),
-                    placeholder = { Text("Message HeyChats…") },
-                    shape = RoundedCornerShape(24.dp),
-                    maxLines = 6,
+            }
+
+            Text(
+                "HeyChats runs entirely on this device and can make mistakes.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 8.dp),
+            )
+        }
+    }
+
+    if (addSheet) {
+        ModalBottomSheet(onDismissRequest = { addSheet = false }, sheetState = sheetState) {
+            Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 24.dp)) {
+                Text(
+                    "Add to this chat",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 4.dp),
                 )
-                Spacer(Modifier.width(8.dp))
-                FilledIconButton(
-                    onClick = { if (streamingHere) vm.cancelGeneration() else submit() },
-                    modifier = Modifier.size(52.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (streamingHere) MaterialTheme.colorScheme.surfaceContainerHigh else Emerald,
-                        contentColor = if (streamingHere) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
-                    ),
-                ) {
-                    Icon(
-                        if (streamingHere) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
-                        contentDescription = if (streamingHere) "Stop" else "Send",
-                    )
+                SheetAction(Icons.Filled.AddPhotoAlternate, "Attach photo", "For vision models") {
+                    addSheet = false
+                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
+                SheetAction(Icons.Filled.Description, "Attach document", "PDF, Office, text") {
+                    addSheet = false
+                    runCatching {
+                        docPicker.launch(
+                            arrayOf(
+                                "application/pdf",
+                                "text/plain",
+                                "text/markdown",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            )
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "No file picker available", Toast.LENGTH_SHORT).show()
+                    }
                 }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                SwitchRow(
+                    title = "Web search",
+                    body = "Free, no key. The model decides when to look things up.",
+                    checked = settings.webSearch,
+                ) { vm.updateSettings { s -> s.copy(webSearch = it) } }
+                SwitchRow(
+                    title = "Reasoning",
+                    body = "Think before answering, with the reasoning kept collapsed.",
+                    checked = settings.deepThink,
+                ) { vm.updateSettings { s -> s.copy(deepThink = it) } }
+                SwitchRow(
+                    title = "Source check",
+                    body = "Re-read the answer against its sources before replying.",
+                    checked = settings.selfReview,
+                ) { vm.updateSettings { s -> s.copy(selfReview = it) } }
             }
         }
     }
@@ -669,13 +690,11 @@ fun ChatScreen(
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val target = editing
-                        editing = null
-                        if (target != null && editingText.isNotBlank()) vm.editAndResend(chatId, target.id, editingText)
-                    },
-                ) { Text("Send again") }
+                TextButton(onClick = {
+                    val target = editing
+                    editing = null
+                    if (target != null && editingText.isNotBlank()) vm.editAndResend(chatId, target.id, editingText)
+                }) { Text("Send again") }
             },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } },
         )
@@ -705,15 +724,66 @@ fun ChatScreen(
 }
 
 @Composable
+private fun SmallChip(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size(12.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(4.dp))
+    }
+}
+
+@Composable
+private fun SheetAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    body: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
 private fun UserBubble(message: ChatMessage, onEdit: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(horizontalAlignment = Alignment.End) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-                modifier = Modifier.fillMaxWidth(0.9f),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.widthIn(max = 320.dp),
             ) {
-                Column(Modifier.padding(14.dp)) {
+                Column(Modifier.padding(horizontal = 15.dp, vertical = 11.dp)) {
                     message.imagePath?.let { path ->
                         val bmp = remember(path) { BitmapFactory.decodeFile(path) }
                         if (bmp != null) {
@@ -721,7 +791,7 @@ private fun UserBubble(message: ChatMessage, onEdit: () -> Unit) {
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = "Attached image",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp)),
+                                modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)),
                             )
                             Spacer(Modifier.height(8.dp))
                         }
@@ -729,12 +799,12 @@ private fun UserBubble(message: ChatMessage, onEdit: () -> Unit) {
                     Text(message.text, style = MaterialTheme.typography.bodyLarge)
                 }
             }
-            IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = onEdit, modifier = Modifier.size(26.dp)) {
                 Icon(
                     Icons.Filled.Edit,
                     contentDescription = "Edit message",
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(12.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 )
             }
         }
@@ -751,39 +821,40 @@ private fun AssistantBubble(
     onSpeak: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
-    Row(Modifier.fillMaxWidth()) {
-        BrandAvatar(28)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            message.thinking?.let { ReasoningBlock(it) }
-            if (message.steps.isNotEmpty()) ToolSteps(message.steps, live = false)
-            MarkdownText(message.text)
-            if (message.sources.isNotEmpty()) {
-                SourceRow(message.sources) { url -> runCatching { uriHandler.openUri(url) } }
+    Column(Modifier.fillMaxWidth()) {
+        message.thinking?.let { ReasoningBlock(it) }
+        if (message.thinking != null) Spacer(Modifier.height(8.dp))
+        if (message.steps.isNotEmpty()) {
+            ToolSteps(message.steps)
+            Spacer(Modifier.height(8.dp))
+        }
+        MarkdownText(message.text)
+        if (message.sources.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            SourceRow(message.sources) { url -> runCatching { uriHandler.openUri(url) } }
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            MiniAction(Icons.Filled.ContentCopy, "Copy", onCopy)
+            MiniAction(Icons.AutoMirrored.Filled.VolumeUp, "Read aloud", onSpeak)
+            MiniAction(Icons.Filled.Refresh, "Regenerate", onRegenerate)
+            MiniAction(Icons.Filled.Share, "Share", onShare)
+            MiniAction(Icons.Filled.Delete, "Delete", onDelete)
+            Spacer(Modifier.weight(1f))
+            val meta = buildString {
+                message.tokensPerSecond?.let { append("${String.format("%.1f", it)} tok/s") }
+                message.modelName?.let {
+                    if (isNotEmpty()) append(" · ")
+                    append(modelDisplayName(it))
+                }
             }
-            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                MiniAction(Icons.Filled.ContentCopy, "Copy", onCopy)
-                MiniAction(Icons.AutoMirrored.Filled.VolumeUp, "Read aloud", onSpeak)
-                MiniAction(Icons.Filled.Refresh, "Regenerate", onRegenerate)
-                MiniAction(Icons.Filled.Share, "Share", onShare)
-                MiniAction(Icons.Filled.Delete, "Delete", onDelete)
-                if (message.tokensPerSecond != null) {
-                    Text(
-                        "${String.format("%.1f", message.tokensPerSecond)} tok/s",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                if (message.modelName != null) {
-                    Text(
-                        message.modelName.take(18),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            if (meta.isNotBlank()) {
+                Text(
+                    meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -800,37 +871,40 @@ private fun StreamingBubble(
     onStop: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
-    Row(Modifier.fillMaxWidth()) {
-        BrandAvatar(28)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            thinking?.takeIf { it.isNotBlank() }?.let { ReasoningBlock(it, live = true) }
-            if (steps.isNotEmpty()) ToolSteps(steps, live = true)
-            if (text.isNotBlank()) {
-                MarkdownText(text)
-            } else if (thinking.isNullOrBlank() && steps.isEmpty()) {
-                TypingDots()
-            }
-            if (sources.isNotEmpty()) {
-                SourceRow(sources) { url -> runCatching { uriHandler.openUri(url) } }
-            }
-            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (tps > 0) {
-                    Text(
-                        "${String.format("%.1f", tps)} tok/s",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                }
+    Column(Modifier.fillMaxWidth()) {
+        thinking?.takeIf { it.isNotBlank() }?.let {
+            ReasoningBlock(it, live = true)
+            Spacer(Modifier.height(8.dp))
+        }
+        if (steps.isNotEmpty()) {
+            ToolSteps(steps)
+            Spacer(Modifier.height(8.dp))
+        }
+        if (text.isNotBlank()) {
+            MarkdownText(text)
+        } else if (thinking.isNullOrBlank() && steps.isEmpty()) {
+            TypingDots()
+        }
+        if (sources.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            SourceRow(sources) { url -> runCatching { uriHandler.openUri(url) } }
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (tps > 0) {
                 Text(
-                    status ?: "generating…",
+                    "${String.format("%.1f", tps)} tok/s",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onStop) { Text("Stop") }
+                Spacer(Modifier.width(10.dp))
             }
+            Text(
+                status ?: "Generating…",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onStop) { Text("Stop") }
         }
     }
 }
@@ -840,8 +914,8 @@ private fun StreamingBubble(
 private fun ReasoningBlock(text: String, live: Boolean = false) {
     var expanded by remember(text) { mutableStateOf(false) }
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
@@ -849,7 +923,7 @@ private fun ReasoningBlock(text: String, live: Boolean = false) {
                 Icon(
                     Icons.Filled.Psychology,
                     contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(6.dp))
@@ -880,15 +954,15 @@ private fun ReasoningBlock(text: String, live: Boolean = false) {
 
 /** "Searched the web · query" lines: proof of what the assistant actually did. */
 @Composable
-private fun ToolSteps(steps: List<ChatStep>, live: Boolean) {
+private fun ToolSteps(steps: List<ChatStep>) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         steps.forEach { step ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     if (step.label.startsWith("Read", true)) Icons.Filled.Description else Icons.Filled.Public,
                     contentDescription = null,
-                    modifier = Modifier.size(13.dp),
-                    tint = Emerald,
+                    modifier = Modifier.size(12.dp),
+                    tint = MaterialTheme.colorScheme.primary,
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -918,14 +992,14 @@ private fun SourceRow(sources: List<ChatSource>, onOpen: (String) -> Unit) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(5.dp))
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             sources.take(8).forEachIndexed { index, source ->
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.clickable { onOpen(source.url) },
                 ) {
@@ -963,12 +1037,12 @@ private fun MiniAction(
     label: String,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(30.dp)) {
+    IconButton(onClick = onClick, modifier = Modifier.size(28.dp)) {
         Icon(
             icon,
             contentDescription = label,
-            modifier = Modifier.size(15.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
         )
     }
 }

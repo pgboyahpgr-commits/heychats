@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -43,6 +44,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.heychats.ui.theme.BrandGradient
 import java.util.Locale
+
+/** "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm" reads as "Qwen3-0.6B" in the UI. */
+fun modelDisplayName(name: String): String {
+    val base = name.substringAfterLast('/').removeSuffix(".litertlm").removeSuffix(".task")
+    val short = if ('_' in base) base.substringBefore('_') else base
+    return short.ifBlank { name }
+}
 
 fun formatBytes(bytes: Long): String {
     if (bytes <= 0) return "—"
@@ -89,15 +97,15 @@ fun BrandAvatar(size: Int = 30) {
     Box(
         modifier = Modifier
             .size(size.dp)
-            .clip(CircleShape)
-            .background(BrandGradient),
+            .clip(RoundedCornerShape((size * 0.3).dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.Filled.AutoAwesome,
             contentDescription = null,
-            tint = Color(0xFF04120C),
-            modifier = Modifier.size((size * 0.55).dp),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size((size * 0.58).dp),
         )
     }
 }
@@ -119,10 +127,17 @@ fun SectionTitle(text: String, trailing: (@Composable () -> Unit)? = null) {
 }
 
 @Composable
-fun EmptyState(title: String, body: String, action: (@Composable () -> Unit)? = null) {
+fun EmptyState(
+    title: String,
+    body: String,
+    fillHeight: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
+) {
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp),
+        modifier = (if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+            .padding(horizontal = 32.dp, vertical = if (fillHeight) 24.dp else 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         BrandAvatar(56)
         Spacer(Modifier.height(16.dp))
@@ -208,10 +223,21 @@ private fun annotate(raw: String, bulletColor: Color): AnnotatedString = buildAn
     lines.forEachIndexed { lineIndex, line ->
         val trimmed = line.trimStart()
         val isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")
-        if (isBullet) {
-            withStyle(SpanStyle(color = bulletColor, fontWeight = FontWeight.Bold)) { append("•  ") }
+        val hashes = trimmed.takeWhile { it == '#' }.length
+        val isHeading = hashes in 1..6 && trimmed.length > hashes && trimmed[hashes] == ' '
+        when {
+            isBullet -> {
+                withStyle(SpanStyle(color = bulletColor, fontWeight = FontWeight.Bold)) { append("•  ") }
+                appendInline(this, trimmed.drop(2))
+            }
+            isHeading -> withStyle(
+                SpanStyle(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (hashes <= 2) 19.sp else 16.5.sp,
+                )
+            ) { appendInline(this, trimmed.drop(hashes).trim()) }
+            else -> appendInline(this, line)
         }
-        appendInline(this, if (isBullet) trimmed.drop(2) else line)
         if (lineIndex != lines.lastIndex) append("\n")
     }
 }
