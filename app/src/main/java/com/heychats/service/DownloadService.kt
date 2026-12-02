@@ -43,18 +43,22 @@ class DownloadService : Service() {
         collector = scope.launch {
             DownloadBus.active.collectLatest { downloads ->
                 val manager = getSystemService(NotificationManager::class.java)
-                if (downloads.isEmpty()) {
+                // Failed transfers stay in DownloadBus so the Models screen can show the error and
+                // a Retry button, but they must not keep an ongoing notification alive forever.
+                val running = downloads.filterValues { it.error == null && !it.done }
+                if (running.isEmpty()) {
                     manager?.cancel(NOTIFICATION_ID)
                     stopSelf()
                 } else {
-                    manager?.notify(NOTIFICATION_ID, buildNotification(downloads))
+                    manager?.notify(NOTIFICATION_ID, buildNotification(running))
                 }
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startInForeground(buildNotification(DownloadBus.active.value))
+        val running = DownloadBus.active.value.filterValues { it.error == null && !it.done }
+        startInForeground(buildNotification(running))
         return START_STICKY
     }
 

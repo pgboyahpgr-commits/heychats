@@ -1,6 +1,7 @@
 package com.heychats.ui.screens
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -10,11 +11,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -55,6 +61,7 @@ fun SettingsScreen(vm: AppViewModel) {
     val packs by vm.packs.collectAsState()
     val gallery by vm.gallery.collectAsState()
     val chats by vm.chats.collectAsState()
+    val memories by vm.memories.collectAsState()
 
     var token by remember { mutableStateOf(settings.hfToken) }
     var systemPrompt by remember { mutableStateOf(settings.systemPrompt) }
@@ -250,6 +257,91 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
 
+            item { SectionTitle("Memory & personalisation") }
+            item {
+                SettingsCard {
+                    var profile by remember { mutableStateOf(settings.userProfile) }
+                    var newMemory by remember { mutableStateOf("") }
+                    ToggleRow(
+                        title = "Long-term memory",
+                        body = "HeyChats keeps facts you ask it to remember and adds them to every new chat. Saved in this app's private storage, never uploaded.",
+                        checked = settings.memoryEnabled,
+                    ) { value -> vm.updateSettings { it.copy(memoryEnabled = value) } }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("About you", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = profile,
+                        onValueChange = { profile = it },
+                        placeholder = { Text("e.g. I am a student in Kerala; explain things simply.") },
+                        minLines = 2,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { vm.updateSettings { it.copy(userProfile = profile.trim()) } },
+                        colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = MaterialTheme.colorScheme.onPrimary),
+                    ) { Text("Save profile") }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("Remembered (${memories.size})", style = MaterialTheme.typography.titleMedium)
+                    if (memories.isEmpty()) {
+                        Text(
+                            "Nothing yet. Say “remember that …” in a chat, or add a fact below.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        memories.takeLast(20).reversed().forEach { fact ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    fact.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { vm.deleteMemory(fact.id) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Forget this",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        if (memories.size > 1) {
+                            TextButton(onClick = { vm.clearMemories() }) {
+                                Text("Forget everything", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newMemory,
+                            onValueChange = { newMemory = it },
+                            placeholder = { Text("Add a fact to remember") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                if (vm.addMemory(newMemory)) newMemory = ""
+                            },
+                            enabled = newMemory.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = MaterialTheme.colorScheme.onPrimary),
+                        ) { Text("Add") }
+                    }
+                }
+            }
+
             item { SectionTitle("System prompt") }
             item {
                 SettingsCard {
@@ -364,7 +456,7 @@ fun SettingsScreen(vm: AppViewModel) {
             item { SectionTitle("About") }
             item {
                 SettingsCard {
-                    Text("HeyChats 1.0", style = MaterialTheme.typography.titleMedium)
+                    Text("HeyChats 1.3", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "Local LLM chat and image generation for Android.\nMediaPipe LLM Inference · ONNX Runtime · Jetpack Compose",
                         style = MaterialTheme.typography.bodyMedium,

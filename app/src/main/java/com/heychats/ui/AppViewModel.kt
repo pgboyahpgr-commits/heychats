@@ -15,6 +15,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.heychats.data.AppSettings
 import com.heychats.data.AppStore
+import com.heychats.data.ChatDocument
 import com.heychats.data.ChatMessage
 import com.heychats.data.Conversation
 import com.heychats.data.DownloadProgress
@@ -24,6 +25,7 @@ import com.heychats.data.HfFile
 import com.heychats.data.HuggingFace
 import com.heychats.data.ImageModelSpec
 import com.heychats.data.ImageModels
+import com.heychats.BuildConfig
 import com.heychats.data.ImagePack
 import com.heychats.data.InstalledModel
 import com.heychats.data.ModelKind
@@ -62,6 +64,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val models = AppStore.models
     val packs = AppStore.imagePacks
     val gallery = AppStore.gallery
+    val memories = AppStore.memories
     val settings = AppStore.settings
 
     private var backend: ChatBackend? = null
@@ -294,6 +297,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val conv = AppStore.findChat(chatId) ?: return
         val settingsValue = AppStore.settings.value
         val snapshot = conv.messages.toList()
+        val documents = conv.documents.toList()
         streamingChatId = chatId
         streamingText = ""
         streamingThinking = null
@@ -369,6 +373,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     imagePath = lastUser?.imagePath,
                     settings = settingsValue,
                     listener = listener,
+                    documents = documents,
                 )
             } catch (c: CancellationException) {
                 return@launch
@@ -503,6 +508,58 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- attachments
 
+    /**
+     * Reads a text/markdown/PDF document into this chat. Only the extracted text is stored, so the
+     * original file is never copied and nothing leaves the device.
+     */
+    suspend fun importDocument(chatId: Long, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching false
+            val name = documentName(uri)
+            val text = when {
+                name.endsWith(".pdf", true) -> {
+                    // Scanned PDFs have no text layer; rasterise and OCR a few pages instead.
+                    val extracted = com.heychats.pdf.PdfTextExtractor.extract(bytes, MAX_DOCUMENT_CHARS)
+                    if (extracted.length >= 40) extracted
+                    else com.heychats.ocr.Ocr.pdfToText(context, bytes, MAX_DOCUMENT_CHARS)
+                }
+                else -> com.heychats.office.OfficeTextExtractor.extract(bytes, MAX_DOCUMENT_CHARS)
+                    ?: String(bytes, Charsets.UTF_8)
+            }.trim()
+            // A binary file mislabelled as text would otherwise poison the retrieval index.
+            if (text.isBlank() || text.count { it == '\u0000' } > 8) return@runCatching false
+            val conv = AppStore.findChat(chatId) ?: return@runCatching false
+            conv.documents.add(ChatDocument(name = name.take(80), text = text.take(MAX_DOCUMENT_CHARS)))
+            while (conv.documents.size > MAX_DOCUMENTS) conv.documents.removeAt(0)
+            AppStore.updateChat(conv)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun removeDocument(chatId: Long, documentId: Long) {
+        val conv = AppStore.findChat(chatId) ?: return
+        conv.documents.removeAll { it.id == documentId }
+        AppStore.updateChat(conv)
+    }
+
+    private fun documentName(uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "document.txt"
+    }
+
+    // ---------------------------------------------------------------- memory
+
+    fun addMemory(text: String) = AppStore.addMemory(text)
+
+    fun deleteMemory(id: Long) = AppStore.removeMemory(id)
+
+    fun clearMemories() = AppStore.clearMemories()
+
     suspend fun importAttachment(uri: Uri): String? = withContext(Dispatchers.IO) {
         runCatching {
             val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
@@ -540,6 +597,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadChatModel(repoId: String, file: HfFile, specId: String? = null) {
         val key = "chat::$repoId::${file.path}"
+        if (!file.path.endsWith(".task", true) && !file.path.endsWith(".litertlm", true)) {
+            publish(
+                key,
+                DownloadProgress(key, file.path, error = "Only .task and .litertlm files can run as chat models.", status = "Failed"),
+            )
+            return
+        }
         if (downloadJobs[key]?.isActive == true) return
         val token = AppStore.settings.value.hfToken
         downloadJobs[key] = viewModelScope.launch(Dispatchers.IO) {
@@ -549,7 +613,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 publish(key, DownloadProgress(key, label, 0, file.size, status = "Connecting…"))
                 awaitNetworkIfNeeded(key, label, file.size)
-                val ok = Downloader.downloadFile(repoId, file.path, dest, token, expectedSha256 = file.sha256) { d, t, s ->
+                // Curated entries carry only a size, so the Hub is asked for the published SHA-256
+                // once here. Without this the multi-gigabyte one-tap downloads were unverified.
+                val expectedSha = file.sha256
+                    ?: HuggingFace.listFiles(repoId, token).firstOrNull { it.path == file.path }?.sha256
+                val ok = Downloader.downloadFile(repoId, file.path, dest, token, expectedSha256 = expectedSha) { d, t, s ->
                     publish(key, DownloadProgress(key, label, d, if (t > 0) t else file.size, s, status = "Downloading"))
                 }
                 if (ok) {
@@ -698,11 +766,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun publish(key: String, progress: DownloadProgress) {
-        val wasIdle = DownloadBus.isIdle
+        // Failed entries stay in the bus for the UI, so "is the map empty" is the wrong question:
+        // after one failure a later download would never restart the foreground service.
+        val hasActive = DownloadBus.active.value.values.any { it.error == null && !it.done }
         DownloadBus.publish(key, progress)
         // Promotes the process to foreground priority so a long download survives backgrounding.
-        // Only the first progress report of a batch needs to start the service.
-        if (wasIdle) DownloadService.start(context)
+        if (!hasActive) DownloadService.start(context)
     }
 
     private fun clear(key: String) {
@@ -793,6 +862,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) {
             val file = File(AppStore.imagesDir, "img_${UUID.randomUUID().toString().take(8)}.png")
             file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            if (BuildConfig.DEBUG) {
+                // Debug-only: drop a copy somewhere reachable on a real device.
+                // 1) App-specific external dir (always writable, no permission needed).
+                runCatching {
+                    val dir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES)
+                        ?: context.getExternalFilesDir(null)
+                    if (dir != null) {
+                        dir.mkdirs()
+                        val debugFile = File(dir, "HeyChats-debug.png")
+                        debugFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        android.util.Log.d("HeyChats", "Debug image saved to ${debugFile.absolutePath}")
+                    }
+                }
+                // 2) Public Pictures via MediaStore (visible in gallery, survives uninstall).
+                runCatching {
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "HeyChats-debug.png")
+                        put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/HeyChats")
+                            put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                    }
+                    val uri = context.contentResolver.insert(
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+                    )
+                    if (uri != null) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            values.clear()
+                            values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                            context.contentResolver.update(uri, values, null, null)
+                        }
+                        android.util.Log.d("HeyChats", "Debug image published to MediaStore: $uri")
+                    }
+                }
+            }
             AppStore.addImage(
                 GeneratedImage(
                     id = nextId().toString(),
@@ -832,5 +940,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         val IMAGE_FILES get() = ImageModels.all.first().files
+        private const val MAX_DOCUMENTS = 5
+        private const val MAX_DOCUMENT_CHARS = 60_000
     }
 }

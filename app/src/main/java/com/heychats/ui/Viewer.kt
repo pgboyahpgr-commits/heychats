@@ -65,9 +65,13 @@ fun shareImage(context: Context, path: String) {
 
 fun shareText(context: Context, text: String) {
     runCatching {
+        // Very long transcripts overflow the Binder transaction limit and crash the chooser.
+        val safe = if (text.length > 300_000) {
+            text.take(300_000) + "\n\n_(transcript truncated for sharing)_"
+        } else text
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, text)
+            putExtra(Intent.EXTRA_TEXT, safe)
         }
         context.startActivity(Intent.createChooser(intent, "Share transcript"))
     }.onFailure { Toast.makeText(context, "Could not share", Toast.LENGTH_SHORT).show() }

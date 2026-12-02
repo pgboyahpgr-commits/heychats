@@ -215,7 +215,8 @@ private fun CuratedTab(
             ChatCatalogCard(
                 spec = spec,
                 progress = downloads["chat::${spec.repoId}::${spec.filePath}"],
-                installed = models.any { it.repoId == spec.repoId && it.fileName == spec.filePath.substringAfterLast('/') },
+                // Downloads are stored with '/' replaced by '_', so compare the stored name.
+                installed = models.any { it.repoId == spec.repoId && it.fileName == spec.filePath.replace('/', '_') },
                 onDownload = { vm.downloadChatModel(spec.repoId, HfFile(spec.filePath, spec.approxBytes), spec.id) },
                 onCancel = { vm.cancelDownload("chat::${spec.repoId}::${spec.filePath}") },
             )
@@ -406,7 +407,6 @@ private fun SearchTab(
                     onToggle = { onToggle(repo) },
                     onDownload = { file -> vm.downloadChatModel(repo.id, file) },
                     onCancel = { key -> vm.cancelDownload(key) },
-                    onDownloadPack = { vm.downloadImagePack(ImageModels.byRepo(repo.id) ?: ImageModels.all.first()) },
                 )
             }
         }
@@ -549,7 +549,6 @@ private fun RepoCard(
     onToggle: () -> Unit,
     onDownload: (HfFile) -> Unit,
     onCancel: (String) -> Unit,
-    onDownloadPack: () -> Unit,
 ) {
     val relevant = remember(files, kind) {
         files?.filter {
@@ -592,14 +591,18 @@ private fun RepoCard(
                     files == null -> Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     }
-                    relevant.isEmpty() -> Column {
-                        Text(
-                            "No compatible files in this repository.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (kind == ModelKind.IMAGE) TextButton(onClick = onDownloadPack) { Text("Try the standard pack layout") }
-                    }
+                    relevant.isEmpty() -> Text(
+                        if (kind == ModelKind.IMAGE) "No compatible ONNX files in this repository." else "No .task or .litertlm files in this repository.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    // Image packs need a specific folder layout and all of their files at once;
+                    // downloading a single .onnx here used to register it as a chat model.
+                    kind == ModelKind.IMAGE -> Text(
+                        "Image models are installed from the Curated tab, which fetches the full pack layout the engine expects.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     else -> relevant.forEach { file ->
                         val key = "chat::${repo.id}::${file.path}"
                         val progress = downloads[key]

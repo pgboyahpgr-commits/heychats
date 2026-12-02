@@ -2,6 +2,8 @@ package com.heychats.chat
 
 import android.util.Log
 import com.heychats.data.AppSettings
+import com.heychats.data.AppStore
+import com.heychats.data.ChatDocument
 import com.heychats.data.ChatMessage
 import com.heychats.data.ChatSource
 import com.heychats.data.ChatStep
@@ -9,7 +11,9 @@ import com.heychats.data.InstalledModel
 import com.heychats.llm.ChatBackend
 import com.heychats.llm.Prompt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -52,9 +56,33 @@ class ChatAgent(
         imagePath: String?,
         settings: AppSettings,
         listener: Listener,
+        /** Documents attached to this chat; only the relevant excerpts are sent to the model. */
+        documents: List<ChatDocument> = emptyList(),
     ): Outcome {
+        // Scoring up to five 60k-character documents must not run on the main thread.
+        val docContext = if (documents.isEmpty()) "" else withContext(Dispatchers.Default) {
+            Documents.retrieve(documents, userText)
+        }
+        val memories = if (settings.memoryEnabled) AppStore.memories.value.takeLast(12) else emptyList()
         val systemPrompt = buildString {
             append(settings.systemPrompt.trim())
+            // The profile is static context, not a remembered fact, so it applies even when
+            // long-term memory is switched off.
+            if (settings.userProfile.isNotBlank()) {
+                append("\n\nAbout the user: ").append(settings.userProfile.trim())
+            }
+            if (memories.isNotEmpty()) {
+                append("\n\nLong-term memory (facts the user asked you to keep):")
+                memories.forEach { append("\n- ").append(it.text) }
+            }
+            if (settings.memoryEnabled) {
+                append("\nTo remember a lasting fact about the user, reply with one line: ")
+                append("REMEMBER: <fact>. It is saved on this device only.")
+            }
+            if (docContext.isNotBlank()) {
+                append("\n\nExcerpts from documents the user attached. Use them when relevant, cite the document name, and never invent content.\n")
+                append(docContext)
+            }
             append("\n\n")
             if (settings.deepThink) {
                 append("Think before answering. Put your private reasoning inside <thinking>…</thinking> ")
@@ -80,6 +108,15 @@ class ChatAgent(
                 }
             }
             if (sources.isNotEmpty()) listener.onSources(sources.values.toList())
+        }
+
+        if (docContext.isNotBlank()) {
+            val step = ChatStep(
+                "Read your documents",
+                documents.map { it.name }.distinct().take(3).joinToString(", "),
+            )
+            steps += step
+            listener.onStep(step)
         }
 
         backend.beginTurn(history.dropLast(1), systemPrompt, settings)
@@ -176,7 +213,7 @@ class ChatAgent(
                 usedTools = true
                 listener.onResetAnswer()
                 listener.onStatus(if (request.name == Tools.WEB_SEARCH) "Searching the web…" else "Opening page…")
-                val outcome = runCatching { Tools.execute(request!!) }
+                val outcome = runCatching { Tools.execute(request) }
                     .getOrElse {
                         ToolOutcome("Tool failed", it.message ?: "", "The tool failed. Answer without it.", emptyList())
                     }
@@ -268,6 +305,21 @@ class ChatAgent(
             }
         }
 
+        // A REMEMBER line is an instruction to the app, not something the user should read.
+        val (answerWithoutFacts, newFacts) = splitMemories(finalText)
+        if (newFacts.isNotEmpty()) {
+            newFacts.forEach { fact ->
+                if (AppStore.addMemory(fact)) {
+                    val step = ChatStep("Remembered", fact.take(60))
+                    steps += step
+                    listener.onStep(step)
+                }
+            }
+            finalText = answerWithoutFacts
+            listener.onResetAnswer()
+            listener.onToken(answerWithoutFacts)
+        }
+
         return Outcome(
             text = finalText,
             thinking = finalThinking,
@@ -319,7 +371,7 @@ class ChatAgent(
     }
 
     companion object {
-        const val MAX_TOOL_ROUNDS = 3
+        const val MAX_TOOL_ROUNDS = 5
 
         private val LIVE_HINTS = listOf(
             "latest", "newest", "current", "today", "tonight", "yesterday", "news", "release",
@@ -414,6 +466,19 @@ class ChatAgent(
             text = Regex("</?search_results>", RegexOption.IGNORE_CASE).replace(text, "")
             text = Regex("(?i)^answer\\s*:\\s*").replace(text, "")
             return text.trim()
+        }
+
+        /**
+         * Pulls `REMEMBER: …` lines out of an answer. They become on-device memories and are
+         * removed from what the user sees.
+         */
+        fun splitMemories(text: String): Pair<String, List<String>> {
+            val regex = Regex("(?im)^[ \\t]*REMEMBER\\s*[:：]\\s*(.+)$")
+            val facts = regex.findAll(text)
+                .map { it.groupValues[1].trim().trim('"', '“', '”') }
+                .filter { it.isNotBlank() }
+                .toList()
+            return regex.replace(text, "").trim() to facts
         }
 
         /** Splits a `<thinking>` block out of the model output. */

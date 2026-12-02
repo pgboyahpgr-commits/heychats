@@ -139,8 +139,11 @@ class LlmEngine(private val context: Context) {
                     )
                     .build()
 
-                val newSession = LlmInferenceSession.createFromOptions(inference, sessionOptions)
+                // Release the previous session before building the next one: keeping both alive
+                // briefly doubled the KV-cache/activation memory and could OOM on 6–8 GB phones.
                 session?.let { runCatching { it.close() } }
+                session = null
+                val newSession = LlmInferenceSession.createFromOptions(inference, sessionOptions)
                 session = newSession
 
                 if (image != null && visionEnabled) {

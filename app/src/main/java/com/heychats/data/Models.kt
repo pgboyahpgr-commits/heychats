@@ -75,12 +75,34 @@ data class ChatMessage(
     }
 }
 
+data class ChatDocument(
+    val id: Long = nextId(),
+    val name: String,
+    val text: String,
+    val addedAt: Long = System.currentTimeMillis(),
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id); put("name", name); put("text", text); put("addedAt", addedAt)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject) = ChatDocument(
+            id = o.optLong("id", nextId()),
+            name = o.optString("name", "document"),
+            text = o.optString("text"),
+            addedAt = o.optLong("addedAt", System.currentTimeMillis()),
+        )
+    }
+}
+
 data class Conversation(
     val id: Long = nextId(),
     var title: String = "New chat",
     val createdAt: Long = System.currentTimeMillis(),
     var updatedAt: Long = System.currentTimeMillis(),
     val messages: MutableList<ChatMessage> = mutableListOf(),
+    /** Documents the user attached to this chat; their text stays on the device. */
+    val documents: MutableList<ChatDocument> = mutableListOf(),
 ) {
     fun preview(): String = messages.lastOrNull { it.role != "system" }?.text?.take(120) ?: "No messages yet"
 
@@ -90,6 +112,7 @@ data class Conversation(
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
         put("messages", JSONArray().also { arr -> messages.forEach { arr.put(it.toJson()) } })
+        put("documents", JSONArray().also { arr -> documents.forEach { arr.put(it.toJson()) } })
     }
 
     companion object {
@@ -103,6 +126,10 @@ data class Conversation(
             val arr = o.optJSONArray("messages") ?: JSONArray()
             for (i in 0 until arr.length()) {
                 arr.optJSONObject(i)?.let { conv.messages.add(ChatMessage.fromJson(it)) }
+            }
+            val docs = o.optJSONArray("documents") ?: JSONArray()
+            for (i in 0 until docs.length()) {
+                docs.optJSONObject(i)?.let { conv.documents.add(ChatDocument.fromJson(it)) }
             }
             return conv
         }
@@ -224,6 +251,9 @@ data class AppSettings(
     val webSearch: Boolean = true,
     val deepThink: Boolean = true,
     val selfReview: Boolean = true,
+    val memoryEnabled: Boolean = true,
+    /** A short description of the user, injected into every system prompt. */
+    val userProfile: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("hfToken", hfToken); put("theme", theme.name); put("backend", backend.name)
@@ -239,6 +269,8 @@ data class AppSettings(
         put("webSearch", webSearch)
         put("deepThink", deepThink)
         put("selfReview", selfReview)
+        put("memoryEnabled", memoryEnabled)
+        put("userProfile", userProfile)
     }
 
     companion object {
@@ -263,6 +295,8 @@ data class AppSettings(
             webSearch = o.optBoolean("webSearch", true),
             deepThink = o.optBoolean("deepThink", true),
             selfReview = o.optBoolean("selfReview", true),
+            memoryEnabled = o.optBoolean("memoryEnabled", true),
+            userProfile = o.optString("userProfile", ""),
         )
     }
 }

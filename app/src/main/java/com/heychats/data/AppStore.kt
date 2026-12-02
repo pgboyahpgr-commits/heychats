@@ -28,6 +28,7 @@ object AppStore {
     val models = MutableStateFlow<List<InstalledModel>>(emptyList())
     val imagePacks = MutableStateFlow<List<ImagePack>>(emptyList())
     val gallery = MutableStateFlow<List<GeneratedImage>>(emptyList())
+    val memories = MutableStateFlow<List<MemoryFact>>(emptyList())
     val settings = MutableStateFlow(AppSettings())
 
     fun init(context: Context) {
@@ -38,6 +39,7 @@ object AppStore {
         models.value = loadModels()
         imagePacks.value = loadPacks()
         gallery.value = loadGallery()
+        memories.value = loadMemories()
         settings.value = loadSettings()
         initialized = true
     }
@@ -158,6 +160,32 @@ object AppStore {
         persistGallery()
     }
 
+    // ---------- memory ----------
+
+    /**
+     * Saves a lasting fact. Duplicates (case-insensitive) are ignored, and the list is capped so a
+     * chatty model cannot fill the prompt with old memories.
+     */
+    fun addMemory(text: String): Boolean {
+        val fact = text.trim().trim('"', '“', '”').take(300)
+        if (fact.isBlank()) return false
+        val existing = memories.value
+        if (existing.any { it.text.equals(fact, ignoreCase = true) }) return false
+        memories.value = (existing + MemoryFact(text = fact)).takeLast(MAX_MEMORIES)
+        persistMemories()
+        return true
+    }
+
+    fun removeMemory(id: Long) {
+        memories.value = memories.value.filterNot { it.id == id }
+        persistMemories()
+    }
+
+    fun clearMemories() {
+        memories.value = emptyList()
+        persistMemories()
+    }
+
     // ---------- persistence ----------
 
     private fun write(name: String, content: String) {
@@ -211,6 +239,10 @@ object AppStore {
         gallery.value.forEach { arr.put(it.toJson()) }
     }.toString())
 
+    private fun persistMemories() = write("memories.json", JSONArray().also { arr ->
+        memories.value.forEach { arr.put(it.toJson()) }
+    }.toString())
+
     private inline fun <T> loadFile(name: String, parse: (String) -> List<T>): List<T> {
         val text = read(name) ?: return emptyList()
         return runCatching { parse(text) }.getOrElse {
@@ -224,7 +256,8 @@ object AppStore {
         val arr = JSONArray(text)
         (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
             .map { Conversation.fromJson(it) }
-            .filter { it.messages.isNotEmpty() }
+            // A chat may hold only attached documents; it would otherwise vanish on restart.
+            .filter { it.messages.isNotEmpty() || it.documents.isNotEmpty() }
             .sortedByDescending { it.updatedAt }
     }
 
@@ -249,8 +282,17 @@ object AppStore {
             .filter { File(it.path).exists() }
     }
 
+    private fun loadMemories(): List<MemoryFact> = loadFile("memories.json") { text ->
+        val arr = JSONArray(text)
+        (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            .map { MemoryFact.fromJson(it) }
+            .filter { it.text.isNotBlank() }
+    }
+
     private fun loadSettings(): AppSettings = runCatching {
         val text = read("settings.json") ?: return AppSettings()
         AppSettings.fromJson(JSONObject(text))
     }.getOrDefault(AppSettings())
+
+    private const val MAX_MEMORIES = 100
 }

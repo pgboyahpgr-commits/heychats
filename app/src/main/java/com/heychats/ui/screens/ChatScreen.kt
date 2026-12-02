@@ -1,6 +1,9 @@
 package com.heychats.ui.screens
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.speech.RecognizerIntent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,12 +43,14 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -93,6 +98,7 @@ import com.heychats.ui.BrandAvatar
 import com.heychats.ui.EmptyState
 import com.heychats.ui.MarkdownText
 import com.heychats.ui.Pill
+import com.heychats.ui.Speech
 import com.heychats.ui.TypingDots
 import com.heychats.ui.formatBytes
 import com.heychats.ui.shareText
@@ -135,12 +141,45 @@ fun ChatScreen(
         }
     }
 
+    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = vm.importDocument(chatId, uri)
+                if (!ok) Toast.makeText(context, "Could not read that document", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            input = if (input.isBlank()) spoken else input.trimEnd() + " " + spoken
+        }
+    }
+
+    fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
+        }
+        runCatching { speech.launch(intent) }
+            .onFailure { Toast.makeText(context, "No speech recogniser on this device", Toast.LENGTH_SHORT).show() }
+    }
+
     val streamingHere = vm.streamingChatId == chatId
     val messageCount = conversation?.messages?.size ?: 0
 
-    LaunchedEffect(messageCount, vm.streamingText.length, streamingHere) {
+    // Animate only when the number of messages changes. Re-running an animated scroll for every
+    // streamed token (about 30 times a second) queued animations and made long replies stutter.
+    LaunchedEffect(messageCount) {
         if (listState.layoutInfo.totalItemsCount > 0) {
             listState.animateScrollToItem(0)
+        }
+    }
+
+    LaunchedEffect(vm.streamingText.length, streamingHere) {
+        if (streamingHere && listState.firstVisibleItemIndex > 0) {
+            listState.scrollToItem(0)
         }
     }
 
@@ -361,6 +400,7 @@ fun ChatScreen(
                                 onRegenerate = { vm.regenerateFrom(chatId, message.id) },
                                 onDelete = { vm.deleteMessage(chatId, message.id) },
                                 onShare = { shareText(context, message.text) },
+                                onSpeak = { Speech.speak(context, message.text) },
                             )
                         }
                     }
@@ -400,6 +440,43 @@ fun ChatScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        val documents = conversation?.documents ?: emptyList()
+        if (documents.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                documents.forEach { doc ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Row(
+                            Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.Description,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(doc.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            IconButton(
+                                onClick = { vm.removeDocument(chatId, doc.id) },
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Remove document", modifier = Modifier.size(13.dp))
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -475,6 +552,27 @@ fun ChatScreen(
                                 },
                             )
                             DropdownMenuItem(
+                                text = { Text("Attach document (PDF, Office, text)") },
+                                leadingIcon = { Icon(Icons.Filled.Description, contentDescription = null) },
+                                onClick = {
+                                    toolsMenu = false
+                                    runCatching {
+                                        docPicker.launch(
+                                            arrayOf(
+                                                "application/pdf",
+                                                "text/plain",
+                                                "text/markdown",
+                                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                            )
+                                        )
+                                    }.onFailure {
+                                        Toast.makeText(context, "No file picker available", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = {
                                     Column {
                                         Text(if (settings.webSearch) "Web search is on" else "Web search is off")
@@ -526,6 +624,9 @@ fun ChatScreen(
                                 onClick = { vm.updateSettings { it.copy(selfReview = !it.selfReview) } },
                             )
                         }
+                    }
+                    IconButton(onClick = { startVoiceInput() }, enabled = !streamingHere) {
+                        Icon(Icons.Filled.Mic, contentDescription = "Voice input")
                     }
                 OutlinedTextField(
                     value = input,
@@ -647,6 +748,7 @@ private fun AssistantBubble(
     onRegenerate: () -> Unit,
     onDelete: () -> Unit,
     onShare: () -> Unit,
+    onSpeak: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
     Row(Modifier.fillMaxWidth()) {
@@ -661,6 +763,7 @@ private fun AssistantBubble(
             }
             Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 MiniAction(Icons.Filled.ContentCopy, "Copy", onCopy)
+                MiniAction(Icons.AutoMirrored.Filled.VolumeUp, "Read aloud", onSpeak)
                 MiniAction(Icons.Filled.Refresh, "Regenerate", onRegenerate)
                 MiniAction(Icons.Filled.Share, "Share", onShare)
                 MiniAction(Icons.Filled.Delete, "Delete", onDelete)

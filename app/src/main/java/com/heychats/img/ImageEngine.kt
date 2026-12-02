@@ -5,6 +5,8 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import ai.onnxruntime.providers.NNAPIFlags
+import java.util.EnumSet
 import android.graphics.Bitmap
 import android.util.Log
 import com.heychats.data.ImageModelSpec
@@ -78,6 +80,20 @@ class ImageEngine {
         val extraInputs: List<Pair<String, LongArray>>,
     )
 
+    /** Which execution provider actually built the sessions; shown in logs and the UI. */
+    var loadedAccelerator: String = "CPU"
+        private set
+
+    /**
+     * Providers are tried in this order. XNNPACK accelerates the fp32 convolutions these exports
+     * use and copes with dynamic batch shapes; NNAPI can reach a phone's NPU; plain CPU is the
+     * guaranteed fallback. A provider that cannot build any of the three graphs is skipped
+     * whole, so a device never ends up with a half-accelerated pack.
+     */
+    private enum class Accelerator(val label: String) { XNNPACK("XNNPACK"), NNAPI("NNAPI"), CPU("CPU") }
+
+    private val accelOrder = listOf(Accelerator.XNNPACK, Accelerator.NNAPI, Accelerator.CPU)
+
     fun isLoadedFor(pack: ImagePack): Boolean = currentDir == pack.dir && unet != null
 
     fun isLoaded(): Boolean = unet != null
@@ -95,28 +111,63 @@ class ImageEngine {
         if (missing.isNotEmpty()) {
             return "Image model is incomplete (missing ${missing.first().name}). Delete the pack and download it again."
         }
-        return try {
-            tokenizer = ClipTokenizer.fromFiles(vocab.readText(), merges.readText())
-            val opts = OrtSession.SessionOptions().apply {
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+        var lastError: Throwable? = null
+        for (accel in accelOrder) {
+            try {
+                loadWith(accel, vocab, merges, te, un, vd, threads)
+                val spec = ImageModels.forPack(pack)
+                lcm = spec?.lcm ?: run {
+                    val extra = unetIO?.extraInputs?.map { it.first.lowercase() } ?: emptyList()
+                    extra.any { it.contains("timestep_cond") || it.contains("guidance") }
+                }
+                loadedAccelerator = accel.label
+                currentDir = pack.dir
+                Log.i("ImageEngine", "Image model loaded on ${accel.label} with $threads threads")
+                return null
+            } catch (t: Throwable) {
+                lastError = t
+                Log.w("ImageEngine", "${accel.label} could not load the pack; trying the next provider", t)
+                close()
+            }
+        }
+        return "Could not load the image model: ${lastError?.message ?: lastError?.javaClass?.simpleName ?: "unknown error"}"
+    }
+
+    /**
+     * Builds all three graphs with one provider. Session options are created per attempt and left to
+     * the GC: they are only read while a session is being built, and keeping the reference alive is
+     * safer than closing a native handle a freshly built session may still hold.
+     */
+    private fun loadWith(
+        accel: Accelerator,
+        vocab: File,
+        merges: File,
+        te: File,
+        un: File,
+        vd: File,
+        threads: Int,
+    ) {
+        tokenizer = ClipTokenizer.fromFiles(vocab.readText(), merges.readText())
+        val opts = OrtSession.SessionOptions()
+        try {
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            opts.setIntraOpNumThreads(threads)
+            opts.setInterOpNumThreads(1)
+            when (accel) {
+                Accelerator.XNNPACK -> opts.addXnnpack(mapOf("num_threads" to threads.toString()))
+                Accelerator.NNAPI -> opts.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
+                Accelerator.CPU -> Unit
             }
             textEncoder = env.createSession(te.absolutePath, opts)
             unet = env.createSession(un.absolutePath, opts)
             vae = env.createSession(vd.absolutePath, opts)
-            unetIO = detectUnetIO(unet!!)
-            val spec = ImageModels.forPack(pack)
-            lcm = spec?.lcm ?: run {
-                val extra = unetIO?.extraInputs?.map { it.first.lowercase() } ?: emptyList()
-                extra.any { it.contains("timestep_cond") || it.contains("guidance") }
-            }
-            currentDir = pack.dir
-            null
-        } catch (t: Throwable) {
-            Log.e("ImageEngine", "load failed", t)
-            close()
-            "Could not load the image model: ${t.message ?: t.javaClass.simpleName}"
+        } finally {
+            // Session options are only needed while building; leaving them to the GC leaked
+            // native memory on every provider retry.
+            runCatching { opts.close() }
         }
+        unetIO = detectUnetIO(unet ?: throw IllegalStateException("UNet session was not created"))
     }
 
     fun generate(p: Params, onStep: (Int, Int) -> Unit, onStatus: (String) -> Unit): Bitmap {
@@ -150,7 +201,7 @@ class ImageEngine {
         val latentBuf = FloatArray(latentCount) { noiseSource.nextFloat() }
         val cfgBatch = FloatArray(2 * latentCount)
 
-        val (alphasCumprod, _) = scaledLinearSchedule(1000)
+        val alphasCumprod = scaledLinearSchedule(1000)
         val steps = p.steps.coerceIn(1, 50)
         val timesteps = if (lcm) lcmTimesteps(steps) else ddimTimesteps(steps)
 
@@ -317,7 +368,10 @@ class ImageEngine {
                 val shape = info.shape
                 if (shape.size == 4 && shape[0].toInt() == b && shape[1].toInt() == c) {
                     val data = readFloats(value) ?: continue
-                    return data.copyOf(minOf(expected, data.size))
+                    // A short buffer used to be returned as-is and crashed on the first indexed
+                    // read in the sampler; fail with a clear message instead.
+                    if (data.size < expected) throw IllegalStateException("UNet output was truncated")
+                    return data.copyOf(expected)
                 }
             }
         }
@@ -326,9 +380,24 @@ class ImageEngine {
 
     private fun encodeText(tok: ClipTokenizer, session: OrtSession, text: String): FloatArray {
         val ids = tok.encode(text)
-        val inputName = session.inputNames.first()
-        tokenTensor(session, inputName, ids).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use { result ->
+        val inputs = HashMap<String, OnnxTensor>()
+        try {
+            // CLIP exports differ: some take only input_ids, others also require attention_mask
+            // (and a few declare token_type_ids). Feed every integer input the graph declares
+            // instead of assuming the first one is the only one, which used to fail with
+            // "Missing Input: attention_mask".
+            for ((name, node) in session.inputInfo) {
+                val info = node.info as? TensorInfo ?: continue
+                if (info.type != OnnxJavaType.INT64 && info.type != OnnxJavaType.INT32) continue
+                val lower = name.lowercase()
+                val values = when {
+                    lower.contains("mask") -> LongArray(ids.size) { 1L }
+                    else -> ids
+                }
+                inputs[name] = tokenTensor(session, name, values)
+            }
+            if (inputs.isEmpty()) throw IllegalStateException("text_encoder has no integer input")
+            session.run(inputs).use { result ->
                 for (entry in result) {
                     val value = entry.value
                     if (value is OnnxTensor) {
@@ -339,6 +408,8 @@ class ImageEngine {
                     }
                 }
             }
+        } finally {
+            inputs.values.forEach { runCatching { it.close() } }
         }
         throw IllegalStateException("text_encoder returned no embedding tensor")
     }
@@ -488,7 +559,7 @@ class ImageEngine {
         fun nextFloat(): Float = next().toFloat()
     }
 
-    private fun scaledLinearSchedule(n: Int): Pair<DoubleArray, DoubleArray> {
+    private fun scaledLinearSchedule(n: Int): DoubleArray {
         val betas = DoubleArray(n)
         val start = 0.00085
         val end = 0.012
@@ -504,10 +575,11 @@ class ImageEngine {
             acc *= (1.0 - betas[i])
             alphasCumprod[i] = acc
         }
-        return alphasCumprod to betas
+        return alphasCumprod
     }
 
     private fun toBitmap(data: FloatArray, size: Int): Bitmap {
+        require(data.size >= 3 * size * size) { "VAE produced an incomplete image" }
         val pixels = IntArray(size * size)
         val plane = size * size
         for (i in 0 until plane) {

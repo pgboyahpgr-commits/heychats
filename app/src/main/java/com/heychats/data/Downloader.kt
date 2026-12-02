@@ -66,7 +66,6 @@ object Downloader {
         path: String,
         dest: File,
         token: String,
-        existingBytes: Long = 0L,
         /** When the Hub publishes a SHA-256, a mismatching file is discarded and downloaded again. */
         expectedSha256: String? = null,
         onProgress: (downloaded: Long, total: Long, speed: Double) -> Unit,
@@ -112,35 +111,39 @@ object Downloader {
                             )
                         }
                     }
-                    val raf = RandomAccessFile(part, "rw")
-                    if (resp.code != 206) {
-                        raf.setLength(0)
-                        start = 0
-                    }
-                    raf.seek(start)
                     var downloaded = start
-                    var windowStart = System.currentTimeMillis()
-                    var windowBytes = 0L
                     var speed = 0.0
-                    val buffer = ByteArray(256 * 1024)
-                    body.byteStream().use { input ->
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            raf.write(buffer, 0, read)
-                            downloaded += read
-                            windowBytes += read
-                            val now = System.currentTimeMillis()
-                            if (now - windowStart >= 500) {
-                                speed = windowBytes * 1000.0 / (now - windowStart)
-                                onProgress(downloaded, total, speed)
-                                windowBytes = 0
-                                windowStart = now
+                    // `use` guarantees the handle is released even when the body throws or the
+                    // coroutine is cancelled mid-transfer; the old code only closed it on the
+                    // success path and leaked a descriptor on every failed attempt.
+                    RandomAccessFile(part, "rw").use { raf ->
+                        if (resp.code != 206) {
+                            raf.setLength(0)
+                            start = 0
+                        }
+                        raf.seek(start)
+                        downloaded = start
+                        var windowStart = System.currentTimeMillis()
+                        var windowBytes = 0L
+                        val buffer = ByteArray(256 * 1024)
+                        body.byteStream().use { input ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                raf.write(buffer, 0, read)
+                                downloaded += read
+                                windowBytes += read
+                                val now = System.currentTimeMillis()
+                                if (now - windowStart >= 500) {
+                                    speed = windowBytes * 1000.0 / (now - windowStart)
+                                    onProgress(downloaded, total, speed)
+                                    windowBytes = 0
+                                    windowStart = now
+                                }
                             }
                         }
                     }
-                    raf.close()
                     onProgress(downloaded, total, speed)
                     if (total > 0 && part.length() != total) {
                         // Partial body: retry and resume

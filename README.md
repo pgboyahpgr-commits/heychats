@@ -23,14 +23,31 @@ tiny is 340 MB), then **Images** for a diffusion pack.
   `.litertlm` models run on the stateful LiteRT-LM runtime (KV cache kept between turns);
   `.task` models run on MediaPipe LLM Inference.
 - **Free web search** with no key: DuckDuckGo Lite → Google basic HTML → Bing RSS → Wikipedia,
-  with a relevance filter so a tiny model does not answer from unrelated headlines.
+  with a relevance filter so a tiny model does not answer from unrelated headlines. The providers
+  run in parallel, and `read_page` keeps only the article body (dropping menus, banners and
+  footers) before handing text to the model.
 - **Self-reprompting agent**: the model writes a `<thinking>` block, may emit `SEARCH:` / `OPEN:`
   tool calls, sees the real results in an `<observation>` block, then rewrites and self-reviews.
 - **Image generation** offline with ONNX Runtime (Stable Diffusion 1.5 / DreamShaper LCM, fp32 or
-  fp16 graphs). DDIM checkpoints use the deterministic DDIM update; LCM checkpoints use the
-  consistency-model boundary conditions and renoising, which is what they are distilled for.
+  fp16 graphs). Sessions use the XNNPACK accelerator when available, then NNAPI, and fall back to
+  CPU — the whole pack loads on one provider so a run never mixes accelerated and CPU nodes.
+  DDIM checkpoints use the deterministic DDIM update; LCM checkpoints use the consistency-model
+  boundary conditions and renoising, which is what they are distilled for.
+- **Long-term memory**: the model can save facts with `REMEMBER: …`, and you can add or edit
+them in Settings. They are stored in the app's private storage and added to every prompt.
+- **Document chat**: attach a PDF, DOCX/PPTX/XLSX, Markdown or text file. A keyword retriever
+  scores the chunks and only the most relevant excerpts are sent to the model, so a small context
+  window still works. Scanned PDFs are read with an offline OCR model, and Office text is parsed
+  straight out of the OOXML archive.
+- **Voice**: dictation through the system speech recogniser, and read-aloud replies through the
+  phone's offline text-to-speech engine.
+- **Context summarisation**: turns that no longer fit the context window are compressed into a short
+  summary instead of disappearing.
 - **Downloads** in a foreground service with a live progress notification and a cancel action.
 - Vision prompts for multimodal models, markdown rendering, source chips, gallery, chat export.
+
+See [`docs/CHATGPT-COMPARISON.md`](docs/CHATGPT-COMPARISON.md) for a feature-by-feature comparison
+with ChatGPT and an honest list of what a phone cannot do.
 
 ## Build
 

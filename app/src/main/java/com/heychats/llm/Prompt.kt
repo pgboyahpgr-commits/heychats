@@ -37,10 +37,19 @@ object Prompt {
         applyTemplate: Boolean,
         contextBudget: Int = 0,
     ): String {
-        val history = fit(messages.filter { it.role != "system" && it.text.isNotBlank() }, contextBudget)
+        val fitted = fitDetailed(messages.filter { it.role != "system" && it.text.isNotBlank() }, contextBudget)
+        val history = fitted.kept
+        // Older turns are dropped to fit the window; a compact summary keeps their gist without
+        // re-sending the messages themselves.
+        val summary = if (fitted.dropped.isEmpty()) "" else summaryOf(fitted.dropped)
+        val effectiveSystem = if (summary.isBlank()) {
+            systemPrompt.trim()
+        } else {
+            systemPrompt.trim() + "\n\nEarlier in this conversation (compressed to fit the context):\n" + summary
+        }
         if (!applyTemplate) {
             val sb = StringBuilder()
-            if (systemPrompt.isNotBlank()) sb.append(systemPrompt).append("\n\n")
+            if (effectiveSystem.isNotBlank()) sb.append(effectiveSystem).append("\n\n")
             history.forEach { m ->
                 sb.append(if (m.role == "user") "User: " else "Assistant: ")
                 sb.append(m.text.trim()).append("\n")
@@ -49,11 +58,29 @@ object Prompt {
             return sb.toString()
         }
         return when (familyOf(model.fileName)) {
-            Family.GEMMA -> gemma(history, systemPrompt)
-            Family.LLAMA -> llama(history, systemPrompt)
-            Family.CHATML -> chatml(history, systemPrompt)
-            Family.PHI -> phi(history, systemPrompt)
+            Family.GEMMA -> gemma(history, effectiveSystem)
+            Family.LLAMA -> llama(history, effectiveSystem)
+            Family.CHATML -> chatml(history, effectiveSystem)
+            Family.PHI -> phi(history, effectiveSystem)
         }
+    }
+
+    /** The kept turns plus the ones that no longer fit, so callers can summarise the rest. */
+    data class Fitting(val kept: List<ChatMessage>, val dropped: List<ChatMessage>)
+
+    /** A short, deterministic digest of turns that were dropped for space. */
+    fun summaryOf(dropped: List<ChatMessage>, maxChars: Int = 600): String {
+        if (dropped.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (message in dropped.takeLast(8)) {
+            val who = if (message.role == "user") "User" else "You"
+            val line = message.text.replace(Regex("\\s+"), " ").trim().take(90)
+            if (line.isBlank()) continue
+            val entry = "- $who: $line\n"
+            if (sb.length + entry.length > maxChars) break
+            sb.append(entry)
+        }
+        return sb.toString().trim()
     }
 
     /**
@@ -61,8 +88,11 @@ object Prompt {
      * length fixed at conversion time (often 2048), and every turn re-sends the whole prompt, so an
      * ever-growing history eventually overflows and generation stops. Older turns are dropped first.
      */
-    fun fit(messages: List<ChatMessage>, contextBudget: Int): List<ChatMessage> {
-        if (contextBudget <= 0) return messages
+    fun fit(messages: List<ChatMessage>, contextBudget: Int): List<ChatMessage> =
+        fitDetailed(messages, contextBudget).kept
+
+    fun fitDetailed(messages: List<ChatMessage>, contextBudget: Int): Fitting {
+        if (contextBudget <= 0) return Fitting(messages, emptyList())
         // Room for the reply plus the system prompt is reserved by the caller's budget.
         val budgetChars = (contextBudget * 0.6).toInt() * 4
         var used = 0
@@ -73,7 +103,10 @@ object Prompt {
             kept.addFirst(message)
             used += cost
         }
-        return kept.toList()
+        val keptList = kept.toList()
+        if (keptList.size == messages.size) return Fitting(keptList, emptyList())
+        val keptIds = keptList.map { it.id }.toHashSet()
+        return Fitting(keptList, messages.filterNot { it.id in keptIds })
     }
 
     private fun gemma(history: List<ChatMessage>, systemPrompt: String): String {

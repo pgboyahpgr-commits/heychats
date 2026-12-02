@@ -3,6 +3,8 @@ package com.heychats.web
 import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -66,16 +68,22 @@ object WebSearch {
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null
-                response.body?.string()?.takeIf { it.isNotBlank() }
+                val body = response.body ?: return@runCatching null
+                // Read a bounded amount: a huge or endless response used to be loaded into a
+                // single String and could exhaust the heap on a phone.
+                readBounded(body.byteStream(), MAX_PAGE_BYTES)?.toString(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
             }
         }.onFailure { Log.w("WebSearch", "GET failed $url", it) }.getOrNull()
 
-    /** Ordered, de-duplicated results. [count] is per provider, total is capped at ~12. */
-    suspend fun search(query: String, count: Int = 6): List<SearchResult> = withContext(Dispatchers.IO) {
+    /** Ordered, de-duplicated results. [count] is the desired total, capped at 99. */
+    suspend fun search(query: String, count: Int = 12): List<SearchResult> = withContext(Dispatchers.IO) {
         val clean = query.trim().take(300)
         if (clean.isEmpty()) return@withContext emptyList()
+        val want = count.coerceIn(1, 99)
+        val perProvider = want.coerceAtMost(20)
+        val cacheKey = clean.lowercase() + "|" + want
         synchronized(cache) {
-            cache[clean.lowercase()]?.let { entry ->
+            cache[cacheKey]?.let { entry ->
                 if (System.currentTimeMillis() - entry.at < 5 * 60_000) return@withContext entry.results
             }
         }
@@ -84,19 +92,33 @@ object WebSearch {
         fun addAll(results: List<SearchResult>) {
             results.forEach { result ->
                 val key = normaliseKey(result.url)
-                if (key.isNotEmpty() && !collected.containsKey(key) && collected.size < 12) {
+                if (key.isNotEmpty() && !collected.containsKey(key) && collected.size < want) {
                     collected[key] = result
                 }
             }
         }
 
-        addAll(relevant(duckDuckGo(clean, count), clean))
-        if (collected.size < 4) addAll(relevant(googleBasic(clean, count), clean))
-        if (collected.size < 4) addAll(relevant(bingRss(clean, count), clean))
-        if (collected.size < 2) addAll(relevant(wikipedia(clean, 2), clean))
+        // Providers are independent network calls, so run the pairs concurrently instead of
+        // paying a full timeout for each one in turn. DuckDuckGo and Google are first (best
+        // markup and relevance); Bing and Wikipedia fill up the rest only if still short.
+        coroutineScope {
+            val ddg = async { relevant(duckDuckGo(clean, perProvider), clean) }
+            val google = async { relevant(googleBasic(clean, perProvider), clean) }
+            addAll(ddg.await())
+            if (collected.size < want) addAll(google.await())
+
+            if (collected.size < want) {
+                val bing = async { relevant(bingRss(clean, perProvider), clean) }
+                val wiki = async { relevant(wikipedia(clean, perProvider.coerceAtMost(50)), clean) }
+                addAll(bing.await())
+                if (collected.size < want) addAll(wiki.await())
+            }
+        }
+        // Second page of Google results when the user asked for a lot.
+        if (want > 12 && collected.size < want) addAll(relevant(googleBasic(clean, perProvider, start = 20), clean))
 
         val results = collected.values.toList()
-        synchronized(cache) { cache[clean.lowercase()] = CacheEntry(System.currentTimeMillis(), results) }
+        synchronized(cache) { cache[cacheKey] = CacheEntry(System.currentTimeMillis(), results) }
         results
     }
 
@@ -156,7 +178,11 @@ object WebSearch {
             .post(FormBody.Builder().add("q", query).build())
             .build()
         val body = runCatching {
-            client.newCall(request).execute().use { it.body?.string() }
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val payload = response.body ?: return@use null
+                readBounded(payload.byteStream(), MAX_PAGE_BYTES)?.toString(Charsets.UTF_8)
+            }
         }.getOrNull() ?: return emptyList()
 
         val linkPattern = Regex(
@@ -178,8 +204,8 @@ object WebSearch {
         }.toList()
     }
 
-    private fun googleBasic(query: String, count: Int): List<SearchResult> {
-        val body = get("https://www.google.com/search?q=${enc(query)}&num=$count&gbv=1&hl=en") ?: return emptyList()
+    private fun googleBasic(query: String, count: Int, start: Int = 0): List<SearchResult> {
+        val body = get("https://www.google.com/search?q=${enc(query)}&num=$count&start=$start&gbv=1&hl=en") ?: return emptyList()
         if (body.contains("sorry/index") || body.contains("captcha", true)) return emptyList()
         val out = mutableListOf<SearchResult>()
         // Basic HTML results: <a href="/url?q=ENCODED&sa=U...">Title</a>
@@ -217,38 +243,82 @@ object WebSearch {
 
     // ------------------------------------------------------------------ page text
 
+    /** Fetches raw bytes for a binary resource such as a PDF (up to [limit] bytes). */
+    suspend fun fetchBytes(url: String, limit: Int = 8_000_000): ByteArray? = withContext(Dispatchers.IO) {
+        if (!isSafeUrl(url)) return@withContext null
+        runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", UA)
+                .header("Accept", "application/pdf,application/octet-stream,*/*")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val body = response.body ?: return@use null
+                val declared = body.contentLength()
+                if (declared > limit) return@use null
+                readBounded(body.byteStream(), limit)
+            }
+        }.getOrNull()
+    }
+
     /** Fetches a page and returns readable-ish text (first [limit] characters). */
     suspend fun fetchPage(url: String, limit: Int = 4000): String? = withContext(Dispatchers.IO) {
         if (!isSafeUrl(url)) return@withContext null
         val raw = get(url) ?: return@withContext null
-        val text = stripHtml(raw)
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (text.length < 80) null else text.take(limit)
+        Readability.extract(raw, limit)
     }
 
     /** Blocks localhost / private ranges so a model-supplied URL cannot probe the device or LAN. */
     fun isSafeUrl(url: String): Boolean {
-        val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        // java.net.URI (not android.net.Uri) keeps this pure-JVM testable and strict about hosts.
+        val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return false
         if (parsed.scheme != "https" && parsed.scheme != "http") return false
         val host = parsed.host?.lowercase() ?: return false
         if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false
-        if (host == "[::1]" || host == "::1") return false
+        // Any IPv6 literal can encode a loopback/private address in a form the checks below do
+        // not parse, and search results are never IPv6 literals — refuse them outright.
+        if (host.contains(':')) return false
+        // A public hostname always has a dot; this also blocks single-label intranet names.
+        if (!host.contains('.')) return false
         val ipv4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
-        ipv4.matchEntire(host)?.let { match ->
-            val octets = match.groupValues.drop(1).mapNotNull { it.toIntOrNull() }
-            if (octets.size == 4) {
-                val (a, b) = octets
-                if (a == 10 || a == 127 || a == 0) return false
-                if (a == 172 && b in 16..31) return false
-                if (a == 192 && b == 168) return false
-                if (a == 169 && b == 254) return false
-            }
+        val match = ipv4.matchEntire(host)
+        if (match == null) {
+            // Numeric shorthand such as `127.1`, `2130706433` or `0x7f.0.0.1` resolves to an IP
+            // without matching the dotted-quad pattern; reject anything shaped like one.
+            if (host.all { it.isDigit() || it == '.' || it == 'x' || it == 'X' }) return false
+            return true
         }
+        val octets = match.groupValues.drop(1).mapNotNull { it.toIntOrNull() }
+        if (octets.size != 4) return false
+        val (a, b) = octets
+        if (a == 10 || a == 127 || a == 0) return false
+        if (a == 172 && b in 16..31) return false
+        if (a == 192 && b == 168) return false
+        if (a == 169 && b == 254) return false
         return true
     }
 
     // ------------------------------------------------------------------ helpers
+
+    private const val MAX_PAGE_BYTES = 2_000_000
+
+    /** Reads at most [limit] bytes, returning null instead of buffering an oversized body. */
+    private fun readBounded(input: java.io.InputStream, limit: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > limit) return null
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
+    }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 

@@ -33,8 +33,8 @@ android {
         applicationId = "com.heychats"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -69,6 +69,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -115,6 +116,9 @@ dependencies {
 
     // Hugging Face search + downloads
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Offline OCR for scanned PDFs and images (bundled Latin model, no Play Services download)
+    implementation("com.google.mlkit:text-recognition:16.0.0")
 
     testImplementation("junit:junit:4.13.2")
 }

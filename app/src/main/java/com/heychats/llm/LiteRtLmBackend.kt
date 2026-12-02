@@ -16,6 +16,7 @@ import com.heychats.data.AppSettings
 import com.heychats.data.Backend as AppBackend
 import com.heychats.data.ChatMessage
 import com.heychats.data.InstalledModel
+import com.heychats.llm.Prompt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,13 +101,22 @@ class LiteRtLmBackend(private val context: Context) : ChatBackend {
         runCatching { conversation?.close() }
         conversation = null
         conversationError = null
-        val window = history.filter { it.role == "user" || it.role == "assistant" }
+        val eligible = history.filter { it.role == "user" || it.role == "assistant" }
             .filter { it.text.isNotBlank() || it.imagePath != null }
-            .takeLast(10)
+        // Apply the same context budget as the stateless backend, and keep the gist of turns that
+        // no longer fit instead of silently dropping them.
+        val fitted = Prompt.fitDetailed(eligible, settings.contextBudget)
+        val summary = if (fitted.dropped.isEmpty()) "" else Prompt.summaryOf(fitted.dropped)
+        val instruction = if (summary.isBlank()) {
+            systemPrompt
+        } else {
+            systemPrompt + "\n\nEarlier in this conversation (compressed to fit the context):\n" + summary
+        }
+        val window = fitted.kept
         conversation = runCatching {
             running.createConversation(
                 ConversationConfig(
-                    systemInstruction = Contents.of(systemPrompt),
+                    systemInstruction = Contents.of(instruction),
                     initialMessages = window.map { message ->
                         if (message.role == "user") Message.user(message.text) else Message.model(message.text)
                     },
