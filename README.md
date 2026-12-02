@@ -9,9 +9,9 @@ Install the latest build from [Releases](https://github.com/pgboyahpgr-commits/h
 
 | APK | Size | Install it on |
 | --- | --- | --- |
-| [`HeyChats-1.1-arm64-v8a.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.1-arm64-v8a.apk) | 94 MB | **Any modern phone** — pick this one |
-| [`HeyChats-1.1-armeabi-v7a.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.1-armeabi-v7a.apk) | 53 MB | Older 32-bit phones |
-| [`HeyChats-1.1-x86_64.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.1-x86_64.apk) | 112 MB | Android emulators |
+| [`HeyChats-1.2-arm64-v8a.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.2-arm64-v8a.apk) | 94 MB | **Any modern phone** — pick this one |
+| [`HeyChats-1.2-armeabi-v7a.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.2-armeabi-v7a.apk) | 52 MB | Older 32-bit phones |
+| [`HeyChats-1.2-x86_64.apk`](https://github.com/pgboyahpgr-commits/heychats/releases/latest/download/HeyChats-1.2-x86_64.apk) | 112 MB | Android emulators |
 
 Open the APK on the phone and allow "install unknown apps" when prompted. The app needs Android 8.0
 (API 26) or newer. No model is bundled: after installing, open **Models** and download one (Qwen3 0.6B
